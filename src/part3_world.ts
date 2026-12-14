@@ -26,6 +26,11 @@ function drawSigns(ctx: CanvasRenderingContext2D, route: Route): void {
     ctx.textAlign = "right"; if (next) ctx.fillText(next + " ▶", r[0] + 1000, r[1] + 227);
     if (st === 5 && route.kind === "main") { ctx.textAlign = "right"; ctx.font = "bold 24px " + JPF; ctx.fillStyle = "#e8f5ec"; ctx.fillText("（支線 学園前方面は乗換）", r[0] + 820, r[1] + 227); }
   }
+  for (let i = 0; i < LIMV.length; i++) {
+    const r = limRect(LIMV[i]); ctx.fillStyle = "#111"; ctx.fillRect(r[0], r[1], r[2], r[3]); ctx.fillStyle = "#fafafa"; ctx.fillRect(r[0] + 12, r[1] + 12, r[2] - 24, r[3] - 24);
+    ctx.fillStyle = "#111"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "bold 34px " + JPF; ctx.fillText("曲線", r[0] + 128, r[1] + 48);
+    ctx.font = "bold 130px " + JPF; fitText(ctx, String(LIMV[i]), r[0] + 128, r[1] + 148, 210);
+  }
   // generic boards
   let r = signRect(14); ctx.fillStyle = "#123a6b"; ctx.fillRect(r[0], r[1], r[2], r[3]);
   ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.font = "bold 120px " + JPF; fitText(ctx, "桜ヶ丘電鉄", r[0] + 512, r[1] + 128, 900);
@@ -71,23 +76,57 @@ function hill(g: Geo, x: number, z: number, r: number, h: number, c: V3): void {
   g.lathe([[r, 0], [r * 0.72, h * 0.45], [r * 0.38, h * 0.85], [0, h]], 9); g.xf.M = old;
 }
 
+function rigid(s: number, n: number): void { const w = W(s, n); BEND.rig = true; BEND.rs = s; BEND.rn = n; BEND.ax = w[0]; BEND.az = w[1]; BEND.rc = Math.cos(w[2]); BEND.rsn = Math.sin(w[2]); }
+function unrigid(): void { BEND.rig = false; }
+function limRect(v: number): number[] { const i = Math.max(0, LIMV.indexOf(v)); const r = signRect(12 + Math.floor(i / 4)); return [r[0] + (i % 4) * 256, r[1], 256, 256]; }
+function xUnitStatic(g: Geo, u: XUnit): void {
+  const s = u.s, n = u.n, away = -u.side;
+  g.set("#9b9b95", 0.2); g.box(s - 0.35, -0.7, n - 0.35, s + 0.35, -0.5, n + 0.35);
+  for (let y = -0.5, k = 0; y < 4.4; y += 0.4, k++) { g.set(k % 2 ? "#151515" : "#f2c200", 0.3, 0.1); g.box(s - 0.065, y, n - 0.065, s + 0.065, Math.min(4.4, y + 0.4), n + 0.065); }
+  // X sign (踏切警標)
+  for (const a of [0.62, -0.62]) {
+    const ca = Math.cos(a), sa = Math.sin(a);
+    for (let k = 0; k < 6; k++) {
+      const t0 = -0.66 + k * 0.22, t1 = t0 + 0.22; g.set(k % 2 ? "#141414" : "#f5c400", 0.3);
+      const P = (t: number, w: number, dn: number): V3 => [s + t * ca - w * sa, 4.12 + t * sa + w * ca, n + dn];
+      g.hexa([P(t0, -0.09, -0.02), P(t1, -0.09, -0.02), P(t1, -0.09, 0.02), P(t0, -0.09, 0.02), P(t0, 0.09, -0.02), P(t1, 0.09, -0.02), P(t1, 0.09, 0.02), P(t0, 0.09, 0.02)]);
+    }
+  }
+  g.set("#2b2b2b", 0.3, 0.2); g.box(s - 0.06, 4.4, n - 0.06, s + 0.06, 4.55, n + 0.06); g.set("#777b80", 0.5, 0.5); g.tube([s, 4.55, n], [s, 4.75, n], 0.09, 10);
+  // warning lights (警報灯)
+  g.set("#151515", 0.3, 0.2); g.box(s - 0.55, 2.97, n - 0.035, s + 0.55, 3.05, n + 0.035);
+  for (const k of [-1, 1]) {
+    const cs = s + k * 0.42;
+    g.set("#0d0d0d", 0.3); g.box(cs - 0.21, 2.79, n - 0.05, cs + 0.21, 3.21, n + 0.05);
+    g.set("#4a0e0b", 0.8, 0.1); g.box(cs - 0.12, 2.88, n - 0.07, cs + 0.12, 3.12, n + 0.07);
+    g.set("#0d0d0d", 0.3); for (const sd of [-1, 1]) g.box(cs - 0.15, 3.14, Math.min(n + sd * 0.07, n + sd * 0.32), cs + 0.15, 3.17, Math.max(n + sd * 0.07, n + sd * 0.32));
+  }
+  // direction indicator (方向指示器)
+  g.set("#111", 0.3); g.box(s - 0.26, 2.42, n - 0.06, s + 0.26, 2.72, n + 0.06);
+  g.set("#3a3216", 0.5); g.box(s - 0.22, 2.5, n - 0.065, s + 0.22, 2.64, n + 0.065);
+  // gate machine (遮断機)
+  g.set("#f2c200", 0.3, 0.1); g.box(s - 0.24, -0.5, n + away * 0.12 - 0.2, s + 0.24, 1.2, n + away * 0.12 + 0.2);
+  g.set("#151515", 0.3); g.box(s - 0.25, 0.4, n + away * 0.12 - 0.21, s + 0.25, 0.6, n + away * 0.12 + 0.21);
+  g.set("#2a2a2a", 0.4, 0.4); g.tube([s, 0.95, n + away * 0.3], [s, 0.95, n + away * 0.5], 0.06, 8);
+}
 function buildChunk(w: World, ci: number, g: Geo, lab: Geo): void {
   const x0 = ci * CH, x1 = x0 + CH, route = w.route;
-  g.xf.M = mT(-x0, 0, 0);
+  g.xf.M = ident();
   const rnd = rng(ci * 7919 + (route.kind === "main" ? 11 : 23));
-  // ground
-  const gc = (x: number, z: number): V3 => { const h = hsh(Math.floor(x / 25) + 5000, Math.floor(z / 25) + 5000); const rural = x > 11000; return rural ? [0.36 + h * 0.08, 0.5 + h * 0.1, 0.24 + h * 0.05] : [0.42 + h * 0.06, 0.5 + h * 0.06, 0.3 + h * 0.04]; };
-  for (let zz = -700; zz < 700; zz += 100) for (let xx = x0; xx < x1; xx += 125) g.qc([xx, -0.7, zz], [xx + 125, -0.7, zz], [xx + 125, -0.7, zz + 100], [xx, -0.7, zz + 100], gc(xx, zz), gc(xx + 125, zz), gc(xx + 125, zz + 100), gc(xx, zz + 100));
+  const inT = (s: number, pad: number): boolean => route.tunnels.some((t) => s > t[0] - pad && s < t[1] + pad);
   // roadbed band
-  for (let xx = x0; xx < x1; xx += 25) {
-    const b0 = bandAt(w, xx), b1 = bandAt(w, xx + 25);
+  for (let xx = x0; xx < x1; xx += 10) {
+    const b0 = bandAt(w, xx), b1 = bandAt(w, xx + 10);
     if (b0[1] - b0[0] > 60 || b1[1] - b1[0] > 60) continue;
-    g.set("#8a8478", 0.05); g.quad([xx, -0.69, b0[0] - 4.5], [xx + 25, -0.69, b1[0] - 4.5], [xx + 25, -0.69, b1[1] + 4.5], [xx, -0.69, b0[1] + 4.5]);
+    g.set("#8a8478", 0.05); g.quad([xx, -0.69, b0[0] - 4.5], [xx + 10, -0.69, b1[0] - 4.5], [xx + 10, -0.69, b1[1] + 4.5], [xx, -0.69, b0[1] + 4.5]);
   }
   // tracks
   route.edges.forEach((e, ei) => {
     const p = e.pts; if (p[p.length - 1][0] < x0 || p[0][0] > x1) return;
-    const q = cut(p, Math.max(x0, p[0][0]), Math.min(x1, p[p.length - 1][0]));
+    const q0 = cut(p, Math.max(x0, p[0][0]), Math.min(x1, p[p.length - 1][0]));
+    const q: Pt[] = [];
+    for (let i = 0; i < q0.length - 1; i++) { const a = q0[i], b = q0[i + 1], nseg = Math.max(1, Math.ceil((b[0] - a[0]) / 10)); for (let k = 0; k < nseg; k++) q.push([a[0] + ((b[0] - a[0]) * k) / nseg, a[1] + ((b[1] - a[1]) * k) / nseg]); }
+    if (q0.length) q.push(q0[q0.length - 1]);
     const ey = ei * 0.0015;
     for (let i = 0; i < q.length - 1; i++) {
       const xa = q[i][0], za = q[i][1], xb = q[i + 1][0], zb = q[i + 1][1]; if (xb - xa < 0.01) continue;
@@ -113,6 +152,7 @@ function buildChunk(w: World, ci: number, g: Geo, lab: Geo): void {
   });
   // catenary portals
   for (let x = Math.ceil(x0 / 50) * 50; x < x1; x += 50) {
+    if (inT(x, 2)) continue;
     const zs = edgeAtX(route, x); if (!zs.length) continue;
     const lo = Math.min(...zs) - 3.3, hi = Math.max(...zs) + 3.3; if (hi - lo > 60) continue;
     g.set("#9b9b95", 0.2, 0.1); for (const z of [lo, hi]) g.box(x - 0.45, -0.66, z - 0.45, x + 0.45, -0.3, z + 0.45);
@@ -121,34 +161,37 @@ function buildChunk(w: World, ci: number, g: Geo, lab: Geo): void {
     for (let z = lo; z < hi; z += 0.9) g.tube([x, 7.06, z], [x, 7.5, z + 0.45], 0.015, 4, false);
     g.set("#8d9298", 0.5, 0.6); for (const z of zs) { g.tube([x, 7.0, z], [x, 5.956, z], 0.012, 4, false); g.set("#7a4b2e", 0.4, 0.1); g.tube([x, 6.9, z], [x, 6.6, z], 0.05, 6); g.set("#8d9298", 0.5, 0.6); }
   }
+  // tunnel catenary hangers
+  for (let x = Math.ceil(x0 / 50) * 50; x < x1; x += 50) { if (!inT(x, -1)) continue; for (const z of edgeAtX(route, x)) { g.set("#6f7378", 0.4, 0.4); g.box(x - 0.05, 5.9, z - 0.6, x + 0.05, 7.4, z - 0.5); g.box(x - 0.05, 5.95, z - 0.6, x + 0.05, 6.0, z + 0.1); } }
   // platforms
   for (const p of route.plats) {
     if (p.x1 < x0 || p.x0 > x1) continue;
     const a = Math.max(p.x0, x0), b = Math.min(p.x1, x1), xm = (p.x0 + p.x1) / 2;
     const trk0 = edgeAtX(route, xm).some((z) => Math.abs(z - (p.z0 - 1.6)) < 0.45 || Math.abs(z - (p.z0 - 1.8)) < 0.3);
     const trk1 = edgeAtX(route, xm).some((z) => Math.abs(z - (p.z1 + 1.6)) < 0.45 || Math.abs(z - (p.z1 + 1.8)) < 0.3);
-    g.set("#a9a59c", 0.1); g.box(a, -0.66, p.z0 + 0.15, b, 1.05, p.z1 - 0.15);
-    g.set("#b8b4aa", 0.12); g.box(a, 1.05, p.z0, b, 1.1, p.z1);
-    for (const sd of [0, 1]) {
-      const z = sd ? p.z1 : p.z0, inw = sd ? -1 : 1, has = sd ? trk1 : trk0;
-      if (has) {
-        g.set("#5f5c57", 0.1); g.box(a, -0.66, z - 0.02, b, 1.05, z + 0.02);
-        g.set("#f2f2ee", 0.2); g.box(a, 1.1, z + inw * 0.02 - 0.08 * (sd ? 0 : -1), b, 1.104, z + inw * 0.1);
-        g.set("#e8c21c", 0.2); g.box(a, 1.1, z + inw * 0.8, b, 1.106, z + inw * 1.1);
-      } else {
-        g.set("#c8ccd0", 0.5, 0.6); g.box(a, 1.1, z + inw * 0.1 - 0.02, b, 2.2, z + inw * 0.1 + 0.02);
-      }
-    }
     const zc = (p.z0 + p.z1) / 2, cl = p.x0 + 25, cr = p.x1 - 20;
-    if (p.canopy) {
-      const ca = Math.max(a, cl), cb2 = Math.min(b, cr);
-      if (cb2 > ca) {
-        g.set("#5d6670", 0.3, 0.4); g.box(ca, 4.3, p.z0 - 0.3, cb2, 4.45, p.z1 + 0.3);
-        g.set("#e8e8e4", 0.1, 0, 4); g.box(ca, 4.22, p.z0 - 0.2, cb2, 4.3, p.z1 + 0.2);
-        g.set("#ffffff", 0.1, 0, 4, 0.9); g.box(ca, 4.18, zc - 0.08, cb2, 4.22, zc + 0.08);
-        for (let x = Math.ceil(ca / 10) * 10; x < cb2; x += 10) { g.set("#6f7780", 0.4, 0.5); g.box(x - 0.15, 1.1, zc - 0.15, x + 0.15, 4.25, zc + 0.15); }
+    for (let sa = a; sa < b - 0.01; sa += 10) {
+      const sb = Math.min(b, sa + 10);
+      g.set("#a9a59c", 0.1); g.box(sa, -0.66, p.z0 + 0.15, sb, 1.05, p.z1 - 0.15);
+      g.set("#b8b4aa", 0.12); g.box(sa, 1.05, p.z0, sb, 1.1, p.z1);
+      for (const sd of [0, 1]) {
+        const z = sd ? p.z1 : p.z0, inw = sd ? -1 : 1, has = sd ? trk1 : trk0;
+        if (has) {
+          g.set("#5f5c57", 0.1); g.box(sa, -0.66, z - 0.02, sb, 1.05, z + 0.02);
+          g.set("#f2f2ee", 0.2); g.box(sa, 1.1, Math.min(z + inw * 0.02, z + inw * 0.1), sb, 1.104, Math.max(z + inw * 0.02, z + inw * 0.1));
+          g.set("#e8c21c", 0.2); g.box(sa, 1.1, Math.min(z + inw * 0.8, z + inw * 1.1), sb, 1.106, Math.max(z + inw * 0.8, z + inw * 1.1));
+        } else { g.set("#c8ccd0", 0.5, 0.6); g.box(sa, 1.1, z + inw * 0.1 - 0.02, sb, 2.2, z + inw * 0.1 + 0.02); }
+      }
+      if (p.canopy) {
+        const ca = Math.max(sa, cl), cb2 = Math.min(sb, cr);
+        if (cb2 > ca) {
+          g.set("#5d6670", 0.3, 0.4); g.box(ca, 4.3, p.z0 - 0.3, cb2, 4.45, p.z1 + 0.3);
+          g.set("#e8e8e4", 0.1, 0, 4); g.box(ca, 4.22, p.z0 - 0.2, cb2, 4.3, p.z1 + 0.2);
+          g.set("#ffffff", 0.1, 0, 4, 0.9); g.box(ca, 4.18, zc - 0.08, cb2, 4.22, zc + 0.08);
+        }
       }
     }
+    if (p.canopy) for (let x = Math.ceil(Math.max(a, cl) / 10) * 10; x < Math.min(b, cr); x += 10) { g.set("#6f7780", 0.4, 0.5); g.box(x - 0.15, 1.1, zc - 0.15, x + 0.15, 4.25, zc + 0.15); }
     for (let x = Math.ceil(a / 40) * 40 + 15; x < b - 5; x += 40) {
       if (x < p.x0 + 8 || x > p.x1 - 8) continue;
       g.set("#3b3f44", 0.3, 0.3); g.box(x - 1.05, 1.1, zc - 0.05, x - 0.95, 3.3, zc + 0.05); g.box(x + 0.95, 1.1, zc - 0.05, x + 1.05, 3.3, zc + 0.05);
@@ -171,7 +214,6 @@ function buildChunk(w: World, ci: number, g: Geo, lab: Geo): void {
     g.set("#f2f2ee", 0.3); for (let k = -1; k <= 1; k++) g.box(x - 0.16, 0.7, bf.z + k * 0.75 - 0.15, x + 0.16, 1.0, bf.z + k * 0.75 + 0.15);
     g.set("#ff3020", 1, 0, 0, 1.6); g.box(x - 0.17 * bf.dir, 1.35, bf.z - 0.12, x, 1.6, bf.z + 0.12);
   }
-  // terminal buildings
   const term = (bx: number, dir: number, zw: number, st: number): void => {
     if (bx + 60 < x0 || bx - 60 > x1) return;
     const xa = dir < 0 ? bx - 30 : bx, xb = dir < 0 ? bx : bx + 30;
@@ -188,7 +230,6 @@ function buildChunk(w: World, ci: number, g: Geo, lab: Geo): void {
   };
   term(-5, -1, 27, 0);
   if (route.kind === "main") term(20503, 1, 10, 9); else term(15003, 1, 8, 11);
-  // signals (player direction)
   for (const s of w.sigs) {
     if (s.x < x0 || s.x >= x1) continue;
     const x = s.x, z = s.z;
@@ -198,29 +239,85 @@ function buildChunk(w: World, ci: number, g: Geo, lab: Geo): void {
     for (let k = 0; k < 3; k++) { g.set("#262626", 0.6, 0.1); g.box(x - 0.34, 3.32 + k * 0.45 - 0.12, z - 0.12, x - 0.32, 3.32 + k * 0.45 + 0.12, z + 0.12); g.set("#111", 0.3); g.box(x - 0.5, 3.32 + k * 0.45 + 0.13, z - 0.15, x - 0.32, 3.32 + k * 0.45 + 0.16, z + 0.15); }
     g.set("#f2f2ee", 0.2); g.box(x - 0.05, 2.2, z - 0.25, x + 0.05, 2.6, z + 0.25);
   }
-  // scenery
+  // curve speed limit signs (速度制限標識)
+  for (const c of route.curves) {
+    const sx = c[0] - 60; if (sx < x0 || sx >= x1) continue;
+    const zs = edgeAtX(route, sx); if (!zs.length) continue;
+    const z = Math.min(...zs) - 2.4, v = curveLim(c[2]);
+    g.set("#8a8f95", 0.4, 0.5); g.box(sx - 0.04, -0.66, z - 0.04, sx + 0.04, 2.6, z + 0.04);
+    g.set("#222", 0.3); g.box(sx + 0.01, 2.0, z - 0.37, sx + 0.04, 2.76, z + 0.37);
+    lab.set("#ffffff", 0.2, 0, 0, 0.25); lab.quad([sx, 2.73, z - 0.34], [sx, 2.73, z + 0.34], [sx, 2.03, z + 0.34], [sx, 2.03, z - 0.34], suv(limRect(v), false));
+  }
+  // tunnels
+  for (const t of route.tunnels) {
+    const a = Math.max(t[0], x0), b = Math.min(t[1], x1); const hw = t[2];
+    const ring: number[][] = [[-hw, -0.66]]; for (let k = 0; k <= 12; k++) { const th = Math.PI - (k * Math.PI) / 12; ring.push([hw * Math.cos(th), 4.2 + 3.6 * Math.sin(th)]); } ring.push([hw, -0.66]);
+    const mp = [[-hw - 55, -0.7], [-hw - 20, 16], [hw + 20, 16], [hw + 55, -0.7]];
+    for (let s = a; s < b - 0.01; s += 10) {
+      const s2 = Math.min(b, s + 10);
+      for (let i = 0; i < ring.length - 1; i++) { const p = ring[i], q = ring[i + 1]; g.set(i === 0 || i === ring.length - 2 ? "#6b6862" : "#7a7770", 0.1); g.quad([s, p[1], p[0]], [s2, p[1], p[0]], [s2, q[1], q[0]], [s, q[1], q[0]]); }
+      for (let i = 0; i < 3; i++) { const p = mp[i], q = mp[i + 1]; g.set(i === 1 ? "#4c6a33" : "#587238", 0.05); g.quad([s, p[1], p[0]], [s2, p[1], p[0]], [s2, q[1], q[0]], [s, q[1], q[0]]); }
+      g.set("#55534e", 0.05); g.quad([s, -0.675, -hw], [s2, -0.675, -hw], [s2, -0.675, hw], [s, -0.675, hw]);
+      g.set("#85827a", 0.1); g.box(s, -0.66, -hw, s2, 0.25, -hw + 0.9); g.box(s, -0.66, hw - 0.9, s2, 0.25, hw);
+    }
+    for (let s = Math.ceil(a / 25) * 25; s < b; s += 25) for (const sd of [-1, 1]) { g.set("#fff2c8", 0.2, 0, 0, 2.4); g.box(s - 0.5, 4.0, sd * (hw - 0.04) - 0.06, s + 0.5, 4.14, sd * (hw - 0.04) + 0.06); }
+    for (const ps of [t[0], t[1]]) {
+      if (ps < x0 || ps >= x1) continue;
+      const dir = ps === t[0] ? -1 : 1, so = ps + dir * 1.4, sa = Math.min(ps, so), sb = Math.max(ps, so);
+      g.set("#b0aca2", 0.15);
+      for (let i = 1; i < ring.length - 2; i++) { const p = ring[i], q = ring[i + 1]; g.quad([so, p[1], p[0]], [so, q[1], q[0]], [so, 10.6, q[0]], [so, 10.6, p[0]]); g.quad([ps, p[1], p[0]], [so, p[1], p[0]], [so, q[1], q[0]], [ps, q[1], q[0]]); }
+      g.box(sa, -0.66, -hw - 3, sb, 10.6, -hw); g.box(sa, -0.66, hw, sb, 10.6, hw + 3);
+      g.set("#98948a", 0.15); g.box(sa - 0.3, 10.6, -hw - 3.6, sb + 0.3, 11.4, hw + 3.6);
+      g.set("#4c6a33", 0.05);
+      g.quad([ps, -0.7, -hw - 55], [ps, -0.7, -hw - 3], [ps, 16, -hw - 3], [ps, 16, -hw - 20]);
+      g.quad([ps, -0.7, hw + 55], [ps, -0.7, hw + 3], [ps, 16, hw + 3], [ps, 16, hw + 20]);
+      g.quad([ps, 11.4, -hw - 3], [ps, 11.4, hw + 3], [ps, 16, hw + 3], [ps, 16, -hw - 3]);
+    }
+  }
+  // level crossings (踏切)
+  for (const c of route.xings) {
+    if (c < x0 || c >= x1) continue;
+    const zs = xingZs(route, c); const lo = Math.min(...zs), hi = Math.max(...zs);
+    const pr = [[lo - 45, -0.66], [lo - 9, -0.66], [lo - 3.2, -0.035], [hi + 3.2, -0.035], [hi + 9, -0.66], [hi + 45, -0.66]];
+    for (let i = 0; i < pr.length - 1; i++) { const p = pr[i], q = pr[i + 1]; g.set("#3b3d40", 0.15); g.quad([c - 3, p[1], p[0]], [c + 3, p[1], p[0]], [c + 3, q[1], q[0]], [c - 3, q[1], q[0]]); }
+    for (const z of zs) { g.set("#2a2b2d", 0.25); g.box(c - 3, -0.04, z - 0.5, c + 3, -0.012, z + 0.5); g.box(c - 3, -0.04, z + 0.64, c + 3, -0.012, z + 1.5); g.box(c - 3, -0.04, z - 1.5, c + 3, -0.012, z - 0.64); }
+    g.set("#ecebe6", 0.2);
+    for (const sd of [-1, 1]) { const za = sd < 0 ? lo - 40 : hi + 9, zb = sd < 0 ? lo - 9 : hi + 40; g.box(c - 2.9, -0.66, za, c - 2.78, -0.645, zb); g.box(c + 2.78, -0.66, za, c + 2.9, -0.645, zb); g.box(c - 0.06, -0.66, za, c + 0.06, -0.645, zb); }
+    g.box(c, -0.66, lo - 12.3, c + 2.8, -0.645, lo - 11.9); g.box(c - 2.8, -0.66, hi + 11.9, c, -0.645, hi + 12.3);
+    g.set("#d5d8dc", 0.5, 0.5);
+    for (const sd of [-1, 1]) for (const n of [lo - 3.4, hi + 3.4]) {
+      const a0 = c + sd * 3.2, a1 = c + sd * 9; g.box(Math.min(a0, a1), 0.45, n - 0.025, Math.max(a0, a1), 0.5, n + 0.025); g.box(Math.min(a0, a1), 0.1, n - 0.02, Math.max(a0, a1), 0.14, n + 0.02);
+      for (let k = 0; k <= 4; k++) { const sx = a0 + (a1 - a0) * k / 4; g.box(sx - 0.03, -0.66, n - 0.03, sx + 0.03, 0.5, n + 0.03); }
+    }
+    for (const u of xingUnits(route, c)) xUnitStatic(g, u);
+  }
+  // scenery (rigid placement)
   const rural = route.kind === "main" ? x0 > 12500 : x0 > 9800;
   const WC = ["#e9e3d5", "#d9d2c4", "#c8c1b3", "#efebe2", "#c3cad0", "#e4d8c6"], RC = ["#4b4f58", "#6b3a2c", "#3e5566", "#5a5f63", "#2f3b45"];
+  const blocked = (x: number, z: number): boolean => inT(x, 70) && Math.abs(z) < 80 || route.xings.some((c) => Math.abs(c - x) < 14);
   const nb = rural ? 7 : 22;
   for (let i = 0; i < nb; i++) {
     const x = x0 + rnd() * CH, side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x);
     if (bd[1] - bd[0] > 70 && rnd() < 0.7) continue;
     const z = side < 0 ? bd[0] - 14 - rnd() * 110 : bd[1] + 14 + rnd() * 110;
-    if (!rural && rnd() < 0.25) apartment(g, x, z + side * 8, 18 + rnd() * 18, 10, 3 + Math.floor(rnd() * (x0 < 3000 ? 9 : 4)), -side);
-    else house(g, x, z, 7 + rnd() * 4, 6 + rnd() * 3, rnd() < 0.7 ? 5.6 : 3.4, WC[Math.floor(rnd() * WC.length)], RC[Math.floor(rnd() * RC.length)]);
+    const ap = !rural && rnd() < 0.25, w1 = 18 + rnd() * 18, fl = 3 + Math.floor(rnd() * (x0 < 3000 ? 9 : 4)), hw2 = 7 + rnd() * 4, hd = 6 + rnd() * 3, hh = rnd() < 0.7 ? 5.6 : 3.4, wc = WC[Math.floor(rnd() * WC.length)], rc = RC[Math.floor(rnd() * RC.length)];
+    if (blocked(x, z)) continue;
+    rigid(x, z); if (ap) apartment(g, x, z + side * 8, w1, 10, fl, -side); else house(g, x, z, hw2, hd, hh, wc, rc); unrigid();
   }
   const nt = rural ? 30 : 10;
   for (let i = 0; i < nt; i++) {
     const x = x0 + rnd() * CH, side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x);
     const z = side < 0 ? bd[0] - 8 - rnd() * 90 : bd[1] + 8 + rnd() * 90;
-    tree(g, x, z, 1.8 + rnd() * 2.5, 1.3 + rnd() * 1.8, rnd);
+    const h = 1.8 + rnd() * 2.5, r = 1.3 + rnd() * 1.8;
+    if (blocked(x, z)) { rnd(); rnd(); rnd(); continue; }
+    rigid(x, z); tree(g, x, z, h, r, rnd); unrigid();
   }
+  const hillAt = (x: number, z: number, r: number, h: number, c: V3): void => { const wp = W(x, z); if (projS(wp[0], wp[1])[1] < r + 40) return; rigid(x, z); hill(g, x, z, r, h, c); unrigid(); };
   if (rural) {
-    for (let i = 0; i < 3; i++) { const side = rnd() < 0.5 ? -1 : 1; hill(g, x0 + rnd() * CH, side * (260 + rnd() * 260), 90 + rnd() * 120, 40 + rnd() * 80, [0.2 + rnd() * 0.06, 0.32 + rnd() * 0.08, 0.18]); }
-    for (let i = 0; i < 6; i++) { const x = x0 + rnd() * (CH - 30), side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x); const z = side < 0 ? bd[0] - 12 - rnd() * 60 : bd[1] + 12 + rnd() * 60;
-      g.set(rnd() < 0.5 ? "#7fa34a" : "#a9b84e", 0.05); g.quad([x, -0.66, z], [x + 30, -0.66, z], [x + 30, -0.66, z + side * 22], [x, -0.66, z + side * 22]); }
+    for (let i = 0; i < 3; i++) { const side = rnd() < 0.5 ? -1 : 1; const x = x0 + rnd() * CH, z = side * (260 + rnd() * 260), r = 90 + rnd() * 120, h = 40 + rnd() * 80; hillAt(x, z, r, h, [0.2 + rnd() * 0.06, 0.32 + rnd() * 0.08, 0.18]); }
+    for (let i = 0; i < 6; i++) { const x = x0 + rnd() * (CH - 30), side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x); const z = side < 0 ? bd[0] - 12 - rnd() * 60 : bd[1] + 12 + rnd() * 60; const col = rnd() < 0.5 ? "#7fa34a" : "#a9b84e";
+      if (blocked(x, z)) continue; rigid(x, z); g.set(col, 0.05); g.quad([x, -0.66, z], [x + 30, -0.66, z], [x + 30, -0.66, z + side * 22], [x, -0.66, z + side * 22]); unrigid(); }
   } else if (ci % 3 === 0) {
-    const side = rnd() < 0.5 ? -1 : 1; hill(g, x0 + rnd() * CH, side * (500 + rnd() * 200), 160, 60 + rnd() * 50, [0.24, 0.34, 0.22]);
+    const side = rnd() < 0.5 ? -1 : 1; hillAt(x0 + rnd() * CH, side * (500 + rnd() * 200), 160, 60 + rnd() * 50, [0.24, 0.34, 0.22]);
   }
-  g.xf.M = ident();
 }

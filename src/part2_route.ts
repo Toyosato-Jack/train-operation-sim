@@ -6,7 +6,7 @@ interface Plat { x0: number; x1: number; z0: number; z1: number; st: number; can
 interface StDef { name: string; kana: string; roma: string; x: number; xfer: string }
 interface Sig { x: number; z: number; kind: string; st: number; seg: number; aspect: number }
 interface Seg { a: number; b: number; res: number }
-interface Route { kind: string; edges: Edge[]; plats: Plat[]; seq: number[]; segs: Seg[]; bufs: { x: number; z: number; dir: number }[]; xMin: number; xMax: number; base: number[][] }
+interface Route { curves: number[][]; tunnels: number[][]; xings: number[]; kind: string; edges: Edge[]; plats: Plat[]; seq: number[]; segs: Seg[]; bufs: { x: number; z: number; dir: number }[]; xMin: number; xMax: number; base: number[][] }
 interface TypeDef { id: string; name: string; short: string; color: string; band: string; band2: string; main: number[]; branch: number[]; quad: string }
 
 const STN: StDef[] = [
@@ -93,7 +93,7 @@ function buildRoute(kind: string): Route {
     bufs.push({ x: 20503, z: -2.2, dir: 1 }, { x: 20503, z: 2.2, dir: 1 });
     segs.push({ a: 13500, b: 15150, res: -1 }, { a: 15850, b: 17650, res: -1 }, { a: 18350, b: 20100, res: -1 });
     base.push([13500, 30000, 85]);
-    return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], segs, bufs, xMin: -60, xMax: 20560, base };
+    return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], segs, bufs, xMin: -60, xMax: 20560, base, curves: CURVES_C.concat(CURVES_M), tunnels: TUN_M, xings: XING_C.concat(XING_M) };
   }
   add([[6000, -2], [9000, -2], [9700, -2], [10600, 62]]); add([[6000, 2], [9700, 2], [10600, 66]]);
   add([[9150, -9], [9700, -9], [10100, 0], [12150, 0]]); add(loopPts(12500, -1)); add(loopPts(12500, 1));
@@ -102,7 +102,7 @@ function buildRoute(kind: string): Route {
   bufs.push({ x: 15003, z: 0, dir: 1 });
   segs.push({ a: 9600, b: 12150, res: -1 }, { a: 12850, b: 15000, res: -1 });
   base.push([9600, 30000, 75]);
-  return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 10, 11], segs, bufs, xMin: -60, xMax: 15060, base };
+  return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 10, 11], segs, bufs, xMin: -60, xMax: 15060, base, curves: CURVES_C.concat(CURVES_B), tunnels: TUN_B, xings: XING_C.concat(XING_B) };
 }
 
 function downPath(kind: string, quad: string): Pt[] {
@@ -123,5 +123,54 @@ function limitAt(route: Route, path: Pt[], x: number): number {
   const s = Math.abs(slopeOn(path, x));
   if (s > 0.03) lim = Math.min(lim, 45); else if (s > 0.004) lim = Math.min(lim, 55);
   if (x < 200) lim = Math.min(lim, 45);
+  const cr = curveR(route, x); if (cr > 0) lim = Math.min(lim, curveLim(cr));
   return lim;
 }
+
+// ---- alignment (curves), tunnels, level crossings ----
+const CURVES_C: number[][] = [[2000, 2600, 600, 1], [5000, 5500, 800, -1], [7300, 7900, 500, 1]];
+const CURVES_M: number[][] = [[10400, 11300, 600, -1], [13700, 14700, 400, 1], [16200, 17200, 500, -1], [18600, 19200, 600, 1]];
+const CURVES_B: number[][] = [[10300, 11000, 300, -1], [13200, 13900, 400, 1]];
+const TUN_M: number[][] = [[10600, 11200, 7.6], [13900, 14800, 6.2], [16400, 17200, 6.2]];
+const TUN_B: number[][] = [[10700, 11400, 6.2], [13300, 14000, 6.2]];
+const XING_C = [6500, 8300], XING_M = [12700, 19500], XING_B = [11800, 14550];
+const LIMV = [45, 55, 65, 75, 80, 95];
+function curveLim(R: number): number { return R <= 300 ? 55 : R <= 400 ? 65 : R <= 500 ? 75 : R <= 600 ? 80 : 95; }
+function curveR(route: Route, s: number): number { for (const c of route.curves) if (s >= c[0] && s <= c[1]) return c[2]; return 0; }
+interface Align { s0: number; step: number; X: Float64Array; Z: Float64Array; P: Float64Array }
+let AL: Align = { s0: -1e6, step: 2e6, X: new Float64Array([-1e6, 1e6]), Z: new Float64Array(2), P: new Float64Array(2) };
+let TUNS: number[][] = [];
+const BEND = { on: false, ox: 0, oz: 0, rig: false, rs: 0, rn: 0, ax: 0, az: 0, rc: 1, rsn: 0 };
+function setAlign(route: Route): void {
+  const s0 = -400, s1 = route.xMax + 800, step = 5, n = Math.ceil((s1 - s0) / step) + 1;
+  const X = new Float64Array(n), Z = new Float64Array(n), P = new Float64Array(n);
+  let x = s0, z = 0, p = 0;
+  for (let i = 0; i < n; i++) {
+    X[i] = x; Z[i] = z; P[i] = p; const s = s0 + i * step + step / 2; let k = 0;
+    for (const c of route.curves) if (s >= c[0] && s < c[1]) k = c[3] / c[2];
+    const pm = p + (k * step) / 2; x += step * Math.cos(pm); z += step * Math.sin(pm); p += k * step;
+  }
+  AL = { s0, step, X, Z, P }; TUNS = route.tunnels;
+}
+function alAt(s: number): number[] {
+  const a = AL, n = a.X.length, f = (s - a.s0) / a.step;
+  if (f <= 0) { const p = a.P[0], d = s - a.s0; return [a.X[0] + d * Math.cos(p), a.Z[0] + d * Math.sin(p), p]; }
+  if (f >= n - 1) { const p = a.P[n - 1], d = s - (a.s0 + (n - 1) * a.step); return [a.X[n - 1] + d * Math.cos(p), a.Z[n - 1] + d * Math.sin(p), p]; }
+  const i = Math.floor(f), t = f - i;
+  return [a.X[i] + (a.X[i + 1] - a.X[i]) * t, a.Z[i] + (a.Z[i + 1] - a.Z[i]) * t, a.P[i] + (a.P[i + 1] - a.P[i]) * t];
+}
+function W(s: number, n: number): number[] { const a = alAt(s); return [a[0] - n * Math.sin(a[2]), a[1] + n * Math.cos(a[2]), a[2]]; }
+function projS(wx: number, wz: number): number[] {
+  const a = AL; let best = 0, bd = 1e18;
+  for (let i = 0; i < a.X.length; i += 4) { const d = (a.X[i] - wx) ** 2 + (a.Z[i] - wz) ** 2; if (d < bd) { bd = d; best = i; } }
+  for (let i = Math.max(0, best - 4); i <= Math.min(a.X.length - 1, best + 4); i++) { const d = (a.X[i] - wx) ** 2 + (a.Z[i] - wz) ** 2; if (d < bd) { bd = d; best = i; } }
+  return [a.s0 + best * a.step, Math.sqrt(bd)];
+}
+function darkAt(s: number, n: number, y: number): boolean { for (const t of TUNS) if (s > t[0] + 0.5 && s < t[1] - 0.5 && Math.abs(n) <= t[2] + 0.6 && y < 12) return true; return false; }
+function tunAt(s: number): number[] | null { for (const t of TUNS) if (s > t[0] && s < t[1]) return t; return null; }
+interface XUnit { s: number; n: number; side: number }
+function xingUnits(route: Route, c: number): XUnit[] {
+  const zs = xingZs(route, c); const lo = Math.min(...zs), hi = Math.max(...zs);
+  return [{ s: c + 4.2, n: lo - 3.0, side: 1 }, { s: c - 4.2, n: hi + 3.0, side: -1 }];
+}
+function xingZs(route: Route, c: number): number[] { const z = edgeAtX(route, c).filter((v) => Math.abs(v) < 30); return z.length ? z : [0]; }

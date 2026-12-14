@@ -92,7 +92,32 @@ class Geo {
             ny /= l;
             nz /= l;
         }
-        this.d.push(M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14], nx, ny, nz, this.c[0], this.c[1], this.c[2], this.m[0], this.m[1], this.m[2], this.m[3], u, w);
+        let px = M[0] * x + M[4] * y + M[8] * z + M[12], py = M[1] * x + M[5] * y + M[9] * z + M[13], pz = M[2] * x + M[6] * y + M[10] * z + M[14], dk = 0;
+        if (BEND.on) {
+            let wx, wz, c, s;
+            if (BEND.rig) {
+                const dx = px - BEND.rs, dz = pz - BEND.rn;
+                c = BEND.rc;
+                s = BEND.rsn;
+                wx = BEND.ax + dx * c - dz * s;
+                wz = BEND.az + dx * s + dz * c;
+            }
+            else {
+                const a = alAt(px);
+                c = Math.cos(a[2]);
+                s = Math.sin(a[2]);
+                wx = a[0] - pz * s;
+                wz = a[1] + pz * c;
+                if (darkAt(px, pz, py))
+                    dk = 10;
+            }
+            const tnx = nx * c - nz * s, tnz = nx * s + nz * c;
+            nx = tnx;
+            nz = tnz;
+            px = wx - BEND.ox;
+            pz = wz - BEND.oz;
+        }
+        this.d.push(px, py, pz, nx, ny, nz, this.c[0], this.c[1], this.c[2], this.m[0], this.m[1], this.m[2] + dk, this.m[3], u, w);
     }
     tri(a, b, c) { const n = cross3(sub3(b, a), sub3(c, a)); this.v(a, n); this.v(b, n); this.v(c, n); }
     quad(a, b, c, d, uv) {
@@ -898,7 +923,7 @@ const VS_MAIN = [
 ].join("\n");
 const FS_MAIN = PREC + [
     "uniform vec3 uCam; uniform vec3 uSun; uniform vec3 uSA; uniform vec3 uSB; uniform mat4 uLVP;",
-    "uniform sampler2D uSh; uniform sampler2D uTex; uniform float uUseTex; uniform float uAlpha; uniform float uShRes; uniform float uFogD;",
+    "uniform sampler2D uSh; uniform sampler2D uTex; uniform float uUseTex; uniform float uAlpha; uniform float uShRes; uniform float uFogD; uniform float uDark; uniform vec3 uFogC;",
     "varying vec3 vW; varying vec3 vN; varying vec3 vC; varying vec4 vM; varying vec2 vU;",
     GL_SKY,
     "float unpack(vec4 c){ return dot(c, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0)); }",
@@ -908,28 +933,28 @@ const FS_MAIN = PREC + [
     " for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++){ float d=unpack(texture2D(uSh,q.xy+vec2(float(i),float(j))*t)); s+= (q.z-0.0004>d)?0.0:1.0; }",
     " return s/9.0; }",
     "void main(){",
-    " vec3 base=vC; float id=vM.z;",
+    " vec3 base=vC; float id=vM.z; float dk=max(uDark,step(9.5,id)); id-=10.0*step(9.5,id);",
     " if(id>0.5&&id<1.5) base=uSA; else if(id>1.5&&id<2.5) base=uSB;",
     " if(uUseTex>0.5){ vec4 tx=texture2D(uTex,vU); if(tx.a<0.5) discard; base=tx.rgb; }",
     " base=pow(base,vec3(2.2));",
     " vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); if(dot(N,V)<0.0) N=-N;",
     " vec3 L=normalize(uSun); float ndl=max(dot(N,L),0.0);",
-    " float sh= ndl>0.0 ? shadowAt(vW+N*0.03) : 0.0;",
+    " float sh= ndl>0.0 ? shadowAt(vW+N*0.03) : 0.0; sh*=(1.0-dk);",
     " float spec=vM.x; float metal=vM.y; vec3 col;",
-    " if(id>3.5){ col=base*(0.92+0.12*N.y); }",
+    " if(id>3.5){ col=base*(0.92+0.12*N.y)*mix(1.0,0.3,dk); }",
     " else {",
-    "  vec3 hemi=mix(vec3(0.2,0.19,0.16),vec3(0.42,0.5,0.62),N.y*0.5+0.5);",
+    "  vec3 hemi=mix(vec3(0.2,0.19,0.16),vec3(0.42,0.5,0.62),N.y*0.5+0.5); hemi*=mix(1.0,0.16,dk);",
     "  vec3 sunC=vec3(2.6,2.45,2.2);",
     "  vec3 diff=base*(hemi+sunC*ndl*sh)*(1.0-metal*0.55);",
     "  vec3 R=reflect(-V,N); float fres=pow(1.0-max(dot(N,V),0.0),5.0);",
     "  vec3 F0=mix(vec3(0.04),base,metal); vec3 F=F0+(vec3(1.0)-F0)*fres;",
-    "  vec3 env=skyc(R);",
+    "  vec3 env=skyc(R)*mix(1.0,0.12,dk);",
     "  float shin=mix(8.0,140.0,spec); vec3 H=normalize(L+V);",
     "  float sp=pow(max(dot(N,H),0.0),shin)*(shin+8.0)/25.0;",
     "  col=diff+env*F*(0.25+0.75*spec)*(0.55+0.45*sh)+sunC*sp*F*ndl*sh*spec;",
     " }",
     " col+=base*vM.w*2.5;",
-    " float dist=length(uCam-vW); col=mix(col,vec3(0.78,0.85,0.93),1.0-exp(-dist*uFogD));",
+    " float dist=length(uCam-vW); col=mix(col,uFogC,1.0-exp(-dist*uFogD));",
     " col=pow(aces(col*0.7),vec3(1.0/2.2));",
     " float a=uAlpha; if(a<0.99){ float fr=pow(1.0-max(dot(N,V),0.0),3.0); a=clamp(a+fr*0.5,0.0,1.0); }",
     " gl_FragColor=vec4(col,a);",
@@ -1071,7 +1096,7 @@ function buildRoute(kind) {
         bufs.push({ x: 20503, z: -2.2, dir: 1 }, { x: 20503, z: 2.2, dir: 1 });
         segs.push({ a: 13500, b: 15150, res: -1 }, { a: 15850, b: 17650, res: -1 }, { a: 18350, b: 20100, res: -1 });
         base.push([13500, 30000, 85]);
-        return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], segs, bufs, xMin: -60, xMax: 20560, base };
+        return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], segs, bufs, xMin: -60, xMax: 20560, base, curves: CURVES_C.concat(CURVES_M), tunnels: TUN_M, xings: XING_C.concat(XING_M) };
     }
     add([[6000, -2], [9000, -2], [9700, -2], [10600, 62]]);
     add([[6000, 2], [9700, 2], [10600, 66]]);
@@ -1084,7 +1109,7 @@ function buildRoute(kind) {
     bufs.push({ x: 15003, z: 0, dir: 1 });
     segs.push({ a: 9600, b: 12150, res: -1 }, { a: 12850, b: 15000, res: -1 });
     base.push([9600, 30000, 75]);
-    return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 10, 11], segs, bufs, xMin: -60, xMax: 15060, base };
+    return { kind, edges: E, plats, seq: [0, 1, 2, 3, 4, 5, 10, 11], segs, bufs, xMin: -60, xMax: 15060, base, curves: CURVES_C.concat(CURVES_B), tunnels: TUN_B, xings: XING_C.concat(XING_B) };
 }
 function downPath(kind, quad) {
     const t = quad === "L" ? 0 : 2;
@@ -1112,8 +1137,92 @@ function limitAt(route, path, x) {
         lim = Math.min(lim, 55);
     if (x < 200)
         lim = Math.min(lim, 45);
+    const cr = curveR(route, x);
+    if (cr > 0)
+        lim = Math.min(lim, curveLim(cr));
     return lim;
 }
+// ---- alignment (curves), tunnels, level crossings ----
+const CURVES_C = [[2000, 2600, 600, 1], [5000, 5500, 800, -1], [7300, 7900, 500, 1]];
+const CURVES_M = [[10400, 11300, 600, -1], [13700, 14700, 400, 1], [16200, 17200, 500, -1], [18600, 19200, 600, 1]];
+const CURVES_B = [[10300, 11000, 300, -1], [13200, 13900, 400, 1]];
+const TUN_M = [[10600, 11200, 7.6], [13900, 14800, 6.2], [16400, 17200, 6.2]];
+const TUN_B = [[10700, 11400, 6.2], [13300, 14000, 6.2]];
+const XING_C = [6500, 8300], XING_M = [12700, 19500], XING_B = [11800, 14550];
+const LIMV = [45, 55, 65, 75, 80, 95];
+function curveLim(R) { return R <= 300 ? 55 : R <= 400 ? 65 : R <= 500 ? 75 : R <= 600 ? 80 : 95; }
+function curveR(route, s) { for (const c of route.curves)
+    if (s >= c[0] && s <= c[1])
+        return c[2]; return 0; }
+let AL = { s0: -1e6, step: 2e6, X: new Float64Array([-1e6, 1e6]), Z: new Float64Array(2), P: new Float64Array(2) };
+let TUNS = [];
+const BEND = { on: false, ox: 0, oz: 0, rig: false, rs: 0, rn: 0, ax: 0, az: 0, rc: 1, rsn: 0 };
+function setAlign(route) {
+    const s0 = -400, s1 = route.xMax + 800, step = 5, n = Math.ceil((s1 - s0) / step) + 1;
+    const X = new Float64Array(n), Z = new Float64Array(n), P = new Float64Array(n);
+    let x = s0, z = 0, p = 0;
+    for (let i = 0; i < n; i++) {
+        X[i] = x;
+        Z[i] = z;
+        P[i] = p;
+        const s = s0 + i * step + step / 2;
+        let k = 0;
+        for (const c of route.curves)
+            if (s >= c[0] && s < c[1])
+                k = c[3] / c[2];
+        const pm = p + (k * step) / 2;
+        x += step * Math.cos(pm);
+        z += step * Math.sin(pm);
+        p += k * step;
+    }
+    AL = { s0, step, X, Z, P };
+    TUNS = route.tunnels;
+}
+function alAt(s) {
+    const a = AL, n = a.X.length, f = (s - a.s0) / a.step;
+    if (f <= 0) {
+        const p = a.P[0], d = s - a.s0;
+        return [a.X[0] + d * Math.cos(p), a.Z[0] + d * Math.sin(p), p];
+    }
+    if (f >= n - 1) {
+        const p = a.P[n - 1], d = s - (a.s0 + (n - 1) * a.step);
+        return [a.X[n - 1] + d * Math.cos(p), a.Z[n - 1] + d * Math.sin(p), p];
+    }
+    const i = Math.floor(f), t = f - i;
+    return [a.X[i] + (a.X[i + 1] - a.X[i]) * t, a.Z[i] + (a.Z[i + 1] - a.Z[i]) * t, a.P[i] + (a.P[i + 1] - a.P[i]) * t];
+}
+function W(s, n) { const a = alAt(s); return [a[0] - n * Math.sin(a[2]), a[1] + n * Math.cos(a[2]), a[2]]; }
+function projS(wx, wz) {
+    const a = AL;
+    let best = 0, bd = 1e18;
+    for (let i = 0; i < a.X.length; i += 4) {
+        const d = (a.X[i] - wx) ** 2 + (a.Z[i] - wz) ** 2;
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    for (let i = Math.max(0, best - 4); i <= Math.min(a.X.length - 1, best + 4); i++) {
+        const d = (a.X[i] - wx) ** 2 + (a.Z[i] - wz) ** 2;
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    return [a.s0 + best * a.step, Math.sqrt(bd)];
+}
+function darkAt(s, n, y) { for (const t of TUNS)
+    if (s > t[0] + 0.5 && s < t[1] - 0.5 && Math.abs(n) <= t[2] + 0.6 && y < 12)
+        return true; return false; }
+function tunAt(s) { for (const t of TUNS)
+    if (s > t[0] && s < t[1])
+        return t; return null; }
+function xingUnits(route, c) {
+    const zs = xingZs(route, c);
+    const lo = Math.min(...zs), hi = Math.max(...zs);
+    return [{ s: c + 4.2, n: lo - 3.0, side: 1 }, { s: c - 4.2, n: hi + 3.0, side: -1 }];
+}
+function xingZs(route, c) { const z = edgeAtX(route, c).filter((v) => Math.abs(v) < 30); return z.length ? z : [0]; }
 // ================= WORLD GEOMETRY (chunks) =================
 const CH = 250;
 const SIGN_W = 2048, SIGN_H = 2048;
@@ -1162,6 +1271,20 @@ function drawSigns(ctx, route) {
             ctx.fillStyle = "#e8f5ec";
             ctx.fillText("（支線 学園前方面は乗換）", r[0] + 820, r[1] + 227);
         }
+    }
+    for (let i = 0; i < LIMV.length; i++) {
+        const r = limRect(LIMV[i]);
+        ctx.fillStyle = "#111";
+        ctx.fillRect(r[0], r[1], r[2], r[3]);
+        ctx.fillStyle = "#fafafa";
+        ctx.fillRect(r[0] + 12, r[1] + 12, r[2] - 24, r[3] - 24);
+        ctx.fillStyle = "#111";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = "bold 34px " + JPF;
+        ctx.fillText("曲線", r[0] + 128, r[1] + 48);
+        ctx.font = "bold 130px " + JPF;
+        fitText(ctx, String(LIMV[i]), r[0] + 128, r[1] + 148, 210);
     }
     // generic boards
     let r = signRect(14);
@@ -1240,29 +1363,84 @@ function hill(g, x, z, r, h, c) {
     g.lathe([[r, 0], [r * 0.72, h * 0.45], [r * 0.38, h * 0.85], [0, h]], 9);
     g.xf.M = old;
 }
+function rigid(s, n) { const w = W(s, n); BEND.rig = true; BEND.rs = s; BEND.rn = n; BEND.ax = w[0]; BEND.az = w[1]; BEND.rc = Math.cos(w[2]); BEND.rsn = Math.sin(w[2]); }
+function unrigid() { BEND.rig = false; }
+function limRect(v) { const i = Math.max(0, LIMV.indexOf(v)); const r = signRect(12 + Math.floor(i / 4)); return [r[0] + (i % 4) * 256, r[1], 256, 256]; }
+function xUnitStatic(g, u) {
+    const s = u.s, n = u.n, away = -u.side;
+    g.set("#9b9b95", 0.2);
+    g.box(s - 0.35, -0.7, n - 0.35, s + 0.35, -0.5, n + 0.35);
+    for (let y = -0.5, k = 0; y < 4.4; y += 0.4, k++) {
+        g.set(k % 2 ? "#151515" : "#f2c200", 0.3, 0.1);
+        g.box(s - 0.065, y, n - 0.065, s + 0.065, Math.min(4.4, y + 0.4), n + 0.065);
+    }
+    // X sign (踏切警標)
+    for (const a of [0.62, -0.62]) {
+        const ca = Math.cos(a), sa = Math.sin(a);
+        for (let k = 0; k < 6; k++) {
+            const t0 = -0.66 + k * 0.22, t1 = t0 + 0.22;
+            g.set(k % 2 ? "#141414" : "#f5c400", 0.3);
+            const P = (t, w, dn) => [s + t * ca - w * sa, 4.12 + t * sa + w * ca, n + dn];
+            g.hexa([P(t0, -0.09, -0.02), P(t1, -0.09, -0.02), P(t1, -0.09, 0.02), P(t0, -0.09, 0.02), P(t0, 0.09, -0.02), P(t1, 0.09, -0.02), P(t1, 0.09, 0.02), P(t0, 0.09, 0.02)]);
+        }
+    }
+    g.set("#2b2b2b", 0.3, 0.2);
+    g.box(s - 0.06, 4.4, n - 0.06, s + 0.06, 4.55, n + 0.06);
+    g.set("#777b80", 0.5, 0.5);
+    g.tube([s, 4.55, n], [s, 4.75, n], 0.09, 10);
+    // warning lights (警報灯)
+    g.set("#151515", 0.3, 0.2);
+    g.box(s - 0.55, 2.97, n - 0.035, s + 0.55, 3.05, n + 0.035);
+    for (const k of [-1, 1]) {
+        const cs = s + k * 0.42;
+        g.set("#0d0d0d", 0.3);
+        g.box(cs - 0.21, 2.79, n - 0.05, cs + 0.21, 3.21, n + 0.05);
+        g.set("#4a0e0b", 0.8, 0.1);
+        g.box(cs - 0.12, 2.88, n - 0.07, cs + 0.12, 3.12, n + 0.07);
+        g.set("#0d0d0d", 0.3);
+        for (const sd of [-1, 1])
+            g.box(cs - 0.15, 3.14, Math.min(n + sd * 0.07, n + sd * 0.32), cs + 0.15, 3.17, Math.max(n + sd * 0.07, n + sd * 0.32));
+    }
+    // direction indicator (方向指示器)
+    g.set("#111", 0.3);
+    g.box(s - 0.26, 2.42, n - 0.06, s + 0.26, 2.72, n + 0.06);
+    g.set("#3a3216", 0.5);
+    g.box(s - 0.22, 2.5, n - 0.065, s + 0.22, 2.64, n + 0.065);
+    // gate machine (遮断機)
+    g.set("#f2c200", 0.3, 0.1);
+    g.box(s - 0.24, -0.5, n + away * 0.12 - 0.2, s + 0.24, 1.2, n + away * 0.12 + 0.2);
+    g.set("#151515", 0.3);
+    g.box(s - 0.25, 0.4, n + away * 0.12 - 0.21, s + 0.25, 0.6, n + away * 0.12 + 0.21);
+    g.set("#2a2a2a", 0.4, 0.4);
+    g.tube([s, 0.95, n + away * 0.3], [s, 0.95, n + away * 0.5], 0.06, 8);
+}
 function buildChunk(w, ci, g, lab) {
     const x0 = ci * CH, x1 = x0 + CH, route = w.route;
-    g.xf.M = mT(-x0, 0, 0);
+    g.xf.M = ident();
     const rnd = rng(ci * 7919 + (route.kind === "main" ? 11 : 23));
-    // ground
-    const gc = (x, z) => { const h = hsh(Math.floor(x / 25) + 5000, Math.floor(z / 25) + 5000); const rural = x > 11000; return rural ? [0.36 + h * 0.08, 0.5 + h * 0.1, 0.24 + h * 0.05] : [0.42 + h * 0.06, 0.5 + h * 0.06, 0.3 + h * 0.04]; };
-    for (let zz = -700; zz < 700; zz += 100)
-        for (let xx = x0; xx < x1; xx += 125)
-            g.qc([xx, -0.7, zz], [xx + 125, -0.7, zz], [xx + 125, -0.7, zz + 100], [xx, -0.7, zz + 100], gc(xx, zz), gc(xx + 125, zz), gc(xx + 125, zz + 100), gc(xx, zz + 100));
+    const inT = (s, pad) => route.tunnels.some((t) => s > t[0] - pad && s < t[1] + pad);
     // roadbed band
-    for (let xx = x0; xx < x1; xx += 25) {
-        const b0 = bandAt(w, xx), b1 = bandAt(w, xx + 25);
+    for (let xx = x0; xx < x1; xx += 10) {
+        const b0 = bandAt(w, xx), b1 = bandAt(w, xx + 10);
         if (b0[1] - b0[0] > 60 || b1[1] - b1[0] > 60)
             continue;
         g.set("#8a8478", 0.05);
-        g.quad([xx, -0.69, b0[0] - 4.5], [xx + 25, -0.69, b1[0] - 4.5], [xx + 25, -0.69, b1[1] + 4.5], [xx, -0.69, b0[1] + 4.5]);
+        g.quad([xx, -0.69, b0[0] - 4.5], [xx + 10, -0.69, b1[0] - 4.5], [xx + 10, -0.69, b1[1] + 4.5], [xx, -0.69, b0[1] + 4.5]);
     }
     // tracks
     route.edges.forEach((e, ei) => {
         const p = e.pts;
         if (p[p.length - 1][0] < x0 || p[0][0] > x1)
             return;
-        const q = cut(p, Math.max(x0, p[0][0]), Math.min(x1, p[p.length - 1][0]));
+        const q0 = cut(p, Math.max(x0, p[0][0]), Math.min(x1, p[p.length - 1][0]));
+        const q = [];
+        for (let i = 0; i < q0.length - 1; i++) {
+            const a = q0[i], b = q0[i + 1], nseg = Math.max(1, Math.ceil((b[0] - a[0]) / 10));
+            for (let k = 0; k < nseg; k++)
+                q.push([a[0] + ((b[0] - a[0]) * k) / nseg, a[1] + ((b[1] - a[1]) * k) / nseg]);
+        }
+        if (q0.length)
+            q.push(q0[q0.length - 1]);
         const ey = ei * 0.0015;
         for (let i = 0; i < q.length - 1; i++) {
             const xa = q[i][0], za = q[i][1], xb = q[i + 1][0], zb = q[i + 1][1];
@@ -1296,6 +1474,8 @@ function buildChunk(w, ci, g, lab) {
     });
     // catenary portals
     for (let x = Math.ceil(x0 / 50) * 50; x < x1; x += 50) {
+        if (inT(x, 2))
+            continue;
         const zs = edgeAtX(route, x);
         if (!zs.length)
             continue;
@@ -1321,6 +1501,16 @@ function buildChunk(w, ci, g, lab) {
             g.set("#8d9298", 0.5, 0.6);
         }
     }
+    // tunnel catenary hangers
+    for (let x = Math.ceil(x0 / 50) * 50; x < x1; x += 50) {
+        if (!inT(x, -1))
+            continue;
+        for (const z of edgeAtX(route, x)) {
+            g.set("#6f7378", 0.4, 0.4);
+            g.box(x - 0.05, 5.9, z - 0.6, x + 0.05, 7.4, z - 0.5);
+            g.box(x - 0.05, 5.95, z - 0.6, x + 0.05, 6.0, z + 0.1);
+        }
+    }
     // platforms
     for (const p of route.plats) {
         if (p.x1 < x0 || p.x0 > x1)
@@ -1328,41 +1518,45 @@ function buildChunk(w, ci, g, lab) {
         const a = Math.max(p.x0, x0), b = Math.min(p.x1, x1), xm = (p.x0 + p.x1) / 2;
         const trk0 = edgeAtX(route, xm).some((z) => Math.abs(z - (p.z0 - 1.6)) < 0.45 || Math.abs(z - (p.z0 - 1.8)) < 0.3);
         const trk1 = edgeAtX(route, xm).some((z) => Math.abs(z - (p.z1 + 1.6)) < 0.45 || Math.abs(z - (p.z1 + 1.8)) < 0.3);
-        g.set("#a9a59c", 0.1);
-        g.box(a, -0.66, p.z0 + 0.15, b, 1.05, p.z1 - 0.15);
-        g.set("#b8b4aa", 0.12);
-        g.box(a, 1.05, p.z0, b, 1.1, p.z1);
-        for (const sd of [0, 1]) {
-            const z = sd ? p.z1 : p.z0, inw = sd ? -1 : 1, has = sd ? trk1 : trk0;
-            if (has) {
-                g.set("#5f5c57", 0.1);
-                g.box(a, -0.66, z - 0.02, b, 1.05, z + 0.02);
-                g.set("#f2f2ee", 0.2);
-                g.box(a, 1.1, z + inw * 0.02 - 0.08 * (sd ? 0 : -1), b, 1.104, z + inw * 0.1);
-                g.set("#e8c21c", 0.2);
-                g.box(a, 1.1, z + inw * 0.8, b, 1.106, z + inw * 1.1);
-            }
-            else {
-                g.set("#c8ccd0", 0.5, 0.6);
-                g.box(a, 1.1, z + inw * 0.1 - 0.02, b, 2.2, z + inw * 0.1 + 0.02);
-            }
-        }
         const zc = (p.z0 + p.z1) / 2, cl = p.x0 + 25, cr = p.x1 - 20;
-        if (p.canopy) {
-            const ca = Math.max(a, cl), cb2 = Math.min(b, cr);
-            if (cb2 > ca) {
-                g.set("#5d6670", 0.3, 0.4);
-                g.box(ca, 4.3, p.z0 - 0.3, cb2, 4.45, p.z1 + 0.3);
-                g.set("#e8e8e4", 0.1, 0, 4);
-                g.box(ca, 4.22, p.z0 - 0.2, cb2, 4.3, p.z1 + 0.2);
-                g.set("#ffffff", 0.1, 0, 4, 0.9);
-                g.box(ca, 4.18, zc - 0.08, cb2, 4.22, zc + 0.08);
-                for (let x = Math.ceil(ca / 10) * 10; x < cb2; x += 10) {
-                    g.set("#6f7780", 0.4, 0.5);
-                    g.box(x - 0.15, 1.1, zc - 0.15, x + 0.15, 4.25, zc + 0.15);
+        for (let sa = a; sa < b - 0.01; sa += 10) {
+            const sb = Math.min(b, sa + 10);
+            g.set("#a9a59c", 0.1);
+            g.box(sa, -0.66, p.z0 + 0.15, sb, 1.05, p.z1 - 0.15);
+            g.set("#b8b4aa", 0.12);
+            g.box(sa, 1.05, p.z0, sb, 1.1, p.z1);
+            for (const sd of [0, 1]) {
+                const z = sd ? p.z1 : p.z0, inw = sd ? -1 : 1, has = sd ? trk1 : trk0;
+                if (has) {
+                    g.set("#5f5c57", 0.1);
+                    g.box(sa, -0.66, z - 0.02, sb, 1.05, z + 0.02);
+                    g.set("#f2f2ee", 0.2);
+                    g.box(sa, 1.1, Math.min(z + inw * 0.02, z + inw * 0.1), sb, 1.104, Math.max(z + inw * 0.02, z + inw * 0.1));
+                    g.set("#e8c21c", 0.2);
+                    g.box(sa, 1.1, Math.min(z + inw * 0.8, z + inw * 1.1), sb, 1.106, Math.max(z + inw * 0.8, z + inw * 1.1));
+                }
+                else {
+                    g.set("#c8ccd0", 0.5, 0.6);
+                    g.box(sa, 1.1, z + inw * 0.1 - 0.02, sb, 2.2, z + inw * 0.1 + 0.02);
+                }
+            }
+            if (p.canopy) {
+                const ca = Math.max(sa, cl), cb2 = Math.min(sb, cr);
+                if (cb2 > ca) {
+                    g.set("#5d6670", 0.3, 0.4);
+                    g.box(ca, 4.3, p.z0 - 0.3, cb2, 4.45, p.z1 + 0.3);
+                    g.set("#e8e8e4", 0.1, 0, 4);
+                    g.box(ca, 4.22, p.z0 - 0.2, cb2, 4.3, p.z1 + 0.2);
+                    g.set("#ffffff", 0.1, 0, 4, 0.9);
+                    g.box(ca, 4.18, zc - 0.08, cb2, 4.22, zc + 0.08);
                 }
             }
         }
+        if (p.canopy)
+            for (let x = Math.ceil(Math.max(a, cl) / 10) * 10; x < Math.min(b, cr); x += 10) {
+                g.set("#6f7780", 0.4, 0.5);
+                g.box(x - 0.15, 1.1, zc - 0.15, x + 0.15, 4.25, zc + 0.15);
+            }
         for (let x = Math.ceil(a / 40) * 40 + 15; x < b - 5; x += 40) {
             if (x < p.x0 + 8 || x > p.x1 - 8)
                 continue;
@@ -1401,7 +1595,6 @@ function buildChunk(w, ci, g, lab) {
         g.set("#ff3020", 1, 0, 0, 1.6);
         g.box(x - 0.17 * bf.dir, 1.35, bf.z - 0.12, x, 1.6, bf.z + 0.12);
     }
-    // terminal buildings
     const term = (bx, dir, zw, st) => {
         if (bx + 60 < x0 || bx - 60 > x1)
             return;
@@ -1436,7 +1629,6 @@ function buildChunk(w, ci, g, lab) {
         term(20503, 1, 10, 9);
     else
         term(15003, 1, 8, 11);
-    // signals (player direction)
     for (const s of w.sigs) {
         if (s.x < x0 || s.x >= x1)
             continue;
@@ -1456,53 +1648,188 @@ function buildChunk(w, ci, g, lab) {
         g.set("#f2f2ee", 0.2);
         g.box(x - 0.05, 2.2, z - 0.25, x + 0.05, 2.6, z + 0.25);
     }
-    // scenery
+    // curve speed limit signs (速度制限標識)
+    for (const c of route.curves) {
+        const sx = c[0] - 60;
+        if (sx < x0 || sx >= x1)
+            continue;
+        const zs = edgeAtX(route, sx);
+        if (!zs.length)
+            continue;
+        const z = Math.min(...zs) - 2.4, v = curveLim(c[2]);
+        g.set("#8a8f95", 0.4, 0.5);
+        g.box(sx - 0.04, -0.66, z - 0.04, sx + 0.04, 2.6, z + 0.04);
+        g.set("#222", 0.3);
+        g.box(sx + 0.01, 2.0, z - 0.37, sx + 0.04, 2.76, z + 0.37);
+        lab.set("#ffffff", 0.2, 0, 0, 0.25);
+        lab.quad([sx, 2.73, z - 0.34], [sx, 2.73, z + 0.34], [sx, 2.03, z + 0.34], [sx, 2.03, z - 0.34], suv(limRect(v), false));
+    }
+    // tunnels
+    for (const t of route.tunnels) {
+        const a = Math.max(t[0], x0), b = Math.min(t[1], x1);
+        const hw = t[2];
+        const ring = [[-hw, -0.66]];
+        for (let k = 0; k <= 12; k++) {
+            const th = Math.PI - (k * Math.PI) / 12;
+            ring.push([hw * Math.cos(th), 4.2 + 3.6 * Math.sin(th)]);
+        }
+        ring.push([hw, -0.66]);
+        const mp = [[-hw - 55, -0.7], [-hw - 20, 16], [hw + 20, 16], [hw + 55, -0.7]];
+        for (let s = a; s < b - 0.01; s += 10) {
+            const s2 = Math.min(b, s + 10);
+            for (let i = 0; i < ring.length - 1; i++) {
+                const p = ring[i], q = ring[i + 1];
+                g.set(i === 0 || i === ring.length - 2 ? "#6b6862" : "#7a7770", 0.1);
+                g.quad([s, p[1], p[0]], [s2, p[1], p[0]], [s2, q[1], q[0]], [s, q[1], q[0]]);
+            }
+            for (let i = 0; i < 3; i++) {
+                const p = mp[i], q = mp[i + 1];
+                g.set(i === 1 ? "#4c6a33" : "#587238", 0.05);
+                g.quad([s, p[1], p[0]], [s2, p[1], p[0]], [s2, q[1], q[0]], [s, q[1], q[0]]);
+            }
+            g.set("#55534e", 0.05);
+            g.quad([s, -0.675, -hw], [s2, -0.675, -hw], [s2, -0.675, hw], [s, -0.675, hw]);
+            g.set("#85827a", 0.1);
+            g.box(s, -0.66, -hw, s2, 0.25, -hw + 0.9);
+            g.box(s, -0.66, hw - 0.9, s2, 0.25, hw);
+        }
+        for (let s = Math.ceil(a / 25) * 25; s < b; s += 25)
+            for (const sd of [-1, 1]) {
+                g.set("#fff2c8", 0.2, 0, 0, 2.4);
+                g.box(s - 0.5, 4.0, sd * (hw - 0.04) - 0.06, s + 0.5, 4.14, sd * (hw - 0.04) + 0.06);
+            }
+        for (const ps of [t[0], t[1]]) {
+            if (ps < x0 || ps >= x1)
+                continue;
+            const dir = ps === t[0] ? -1 : 1, so = ps + dir * 1.4, sa = Math.min(ps, so), sb = Math.max(ps, so);
+            g.set("#b0aca2", 0.15);
+            for (let i = 1; i < ring.length - 2; i++) {
+                const p = ring[i], q = ring[i + 1];
+                g.quad([so, p[1], p[0]], [so, q[1], q[0]], [so, 10.6, q[0]], [so, 10.6, p[0]]);
+                g.quad([ps, p[1], p[0]], [so, p[1], p[0]], [so, q[1], q[0]], [ps, q[1], q[0]]);
+            }
+            g.box(sa, -0.66, -hw - 3, sb, 10.6, -hw);
+            g.box(sa, -0.66, hw, sb, 10.6, hw + 3);
+            g.set("#98948a", 0.15);
+            g.box(sa - 0.3, 10.6, -hw - 3.6, sb + 0.3, 11.4, hw + 3.6);
+            g.set("#4c6a33", 0.05);
+            g.quad([ps, -0.7, -hw - 55], [ps, -0.7, -hw - 3], [ps, 16, -hw - 3], [ps, 16, -hw - 20]);
+            g.quad([ps, -0.7, hw + 55], [ps, -0.7, hw + 3], [ps, 16, hw + 3], [ps, 16, hw + 20]);
+            g.quad([ps, 11.4, -hw - 3], [ps, 11.4, hw + 3], [ps, 16, hw + 3], [ps, 16, -hw - 3]);
+        }
+    }
+    // level crossings (踏切)
+    for (const c of route.xings) {
+        if (c < x0 || c >= x1)
+            continue;
+        const zs = xingZs(route, c);
+        const lo = Math.min(...zs), hi = Math.max(...zs);
+        const pr = [[lo - 45, -0.66], [lo - 9, -0.66], [lo - 3.2, -0.035], [hi + 3.2, -0.035], [hi + 9, -0.66], [hi + 45, -0.66]];
+        for (let i = 0; i < pr.length - 1; i++) {
+            const p = pr[i], q = pr[i + 1];
+            g.set("#3b3d40", 0.15);
+            g.quad([c - 3, p[1], p[0]], [c + 3, p[1], p[0]], [c + 3, q[1], q[0]], [c - 3, q[1], q[0]]);
+        }
+        for (const z of zs) {
+            g.set("#2a2b2d", 0.25);
+            g.box(c - 3, -0.04, z - 0.5, c + 3, -0.012, z + 0.5);
+            g.box(c - 3, -0.04, z + 0.64, c + 3, -0.012, z + 1.5);
+            g.box(c - 3, -0.04, z - 1.5, c + 3, -0.012, z - 0.64);
+        }
+        g.set("#ecebe6", 0.2);
+        for (const sd of [-1, 1]) {
+            const za = sd < 0 ? lo - 40 : hi + 9, zb = sd < 0 ? lo - 9 : hi + 40;
+            g.box(c - 2.9, -0.66, za, c - 2.78, -0.645, zb);
+            g.box(c + 2.78, -0.66, za, c + 2.9, -0.645, zb);
+            g.box(c - 0.06, -0.66, za, c + 0.06, -0.645, zb);
+        }
+        g.box(c, -0.66, lo - 12.3, c + 2.8, -0.645, lo - 11.9);
+        g.box(c - 2.8, -0.66, hi + 11.9, c, -0.645, hi + 12.3);
+        g.set("#d5d8dc", 0.5, 0.5);
+        for (const sd of [-1, 1])
+            for (const n of [lo - 3.4, hi + 3.4]) {
+                const a0 = c + sd * 3.2, a1 = c + sd * 9;
+                g.box(Math.min(a0, a1), 0.45, n - 0.025, Math.max(a0, a1), 0.5, n + 0.025);
+                g.box(Math.min(a0, a1), 0.1, n - 0.02, Math.max(a0, a1), 0.14, n + 0.02);
+                for (let k = 0; k <= 4; k++) {
+                    const sx = a0 + (a1 - a0) * k / 4;
+                    g.box(sx - 0.03, -0.66, n - 0.03, sx + 0.03, 0.5, n + 0.03);
+                }
+            }
+        for (const u of xingUnits(route, c))
+            xUnitStatic(g, u);
+    }
+    // scenery (rigid placement)
     const rural = route.kind === "main" ? x0 > 12500 : x0 > 9800;
     const WC = ["#e9e3d5", "#d9d2c4", "#c8c1b3", "#efebe2", "#c3cad0", "#e4d8c6"], RC = ["#4b4f58", "#6b3a2c", "#3e5566", "#5a5f63", "#2f3b45"];
+    const blocked = (x, z) => inT(x, 70) && Math.abs(z) < 80 || route.xings.some((c) => Math.abs(c - x) < 14);
     const nb = rural ? 7 : 22;
     for (let i = 0; i < nb; i++) {
         const x = x0 + rnd() * CH, side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x);
         if (bd[1] - bd[0] > 70 && rnd() < 0.7)
             continue;
         const z = side < 0 ? bd[0] - 14 - rnd() * 110 : bd[1] + 14 + rnd() * 110;
-        if (!rural && rnd() < 0.25)
-            apartment(g, x, z + side * 8, 18 + rnd() * 18, 10, 3 + Math.floor(rnd() * (x0 < 3000 ? 9 : 4)), -side);
+        const ap = !rural && rnd() < 0.25, w1 = 18 + rnd() * 18, fl = 3 + Math.floor(rnd() * (x0 < 3000 ? 9 : 4)), hw2 = 7 + rnd() * 4, hd = 6 + rnd() * 3, hh = rnd() < 0.7 ? 5.6 : 3.4, wc = WC[Math.floor(rnd() * WC.length)], rc = RC[Math.floor(rnd() * RC.length)];
+        if (blocked(x, z))
+            continue;
+        rigid(x, z);
+        if (ap)
+            apartment(g, x, z + side * 8, w1, 10, fl, -side);
         else
-            house(g, x, z, 7 + rnd() * 4, 6 + rnd() * 3, rnd() < 0.7 ? 5.6 : 3.4, WC[Math.floor(rnd() * WC.length)], RC[Math.floor(rnd() * RC.length)]);
+            house(g, x, z, hw2, hd, hh, wc, rc);
+        unrigid();
     }
     const nt = rural ? 30 : 10;
     for (let i = 0; i < nt; i++) {
         const x = x0 + rnd() * CH, side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x);
         const z = side < 0 ? bd[0] - 8 - rnd() * 90 : bd[1] + 8 + rnd() * 90;
-        tree(g, x, z, 1.8 + rnd() * 2.5, 1.3 + rnd() * 1.8, rnd);
+        const h = 1.8 + rnd() * 2.5, r = 1.3 + rnd() * 1.8;
+        if (blocked(x, z)) {
+            rnd();
+            rnd();
+            rnd();
+            continue;
+        }
+        rigid(x, z);
+        tree(g, x, z, h, r, rnd);
+        unrigid();
     }
+    const hillAt = (x, z, r, h, c) => { const wp = W(x, z); if (projS(wp[0], wp[1])[1] < r + 40)
+        return; rigid(x, z); hill(g, x, z, r, h, c); unrigid(); };
     if (rural) {
         for (let i = 0; i < 3; i++) {
             const side = rnd() < 0.5 ? -1 : 1;
-            hill(g, x0 + rnd() * CH, side * (260 + rnd() * 260), 90 + rnd() * 120, 40 + rnd() * 80, [0.2 + rnd() * 0.06, 0.32 + rnd() * 0.08, 0.18]);
+            const x = x0 + rnd() * CH, z = side * (260 + rnd() * 260), r = 90 + rnd() * 120, h = 40 + rnd() * 80;
+            hillAt(x, z, r, h, [0.2 + rnd() * 0.06, 0.32 + rnd() * 0.08, 0.18]);
         }
         for (let i = 0; i < 6; i++) {
             const x = x0 + rnd() * (CH - 30), side = rnd() < 0.5 ? -1 : 1, bd = bandAt(w, x);
             const z = side < 0 ? bd[0] - 12 - rnd() * 60 : bd[1] + 12 + rnd() * 60;
-            g.set(rnd() < 0.5 ? "#7fa34a" : "#a9b84e", 0.05);
+            const col = rnd() < 0.5 ? "#7fa34a" : "#a9b84e";
+            if (blocked(x, z))
+                continue;
+            rigid(x, z);
+            g.set(col, 0.05);
             g.quad([x, -0.66, z], [x + 30, -0.66, z], [x + 30, -0.66, z + side * 22], [x, -0.66, z + side * 22]);
+            unrigid();
         }
     }
     else if (ci % 3 === 0) {
         const side = rnd() < 0.5 ? -1 : 1;
-        hill(g, x0 + rnd() * CH, side * (500 + rnd() * 200), 160, 60 + rnd() * 50, [0.24, 0.34, 0.22]);
+        hillAt(x0 + rnd() * CH, side * (500 + rnd() * 200), 160, 60 + rnd() * 50, [0.24, 0.34, 0.22]);
     }
-    g.xf.M = ident();
 }
+function toW(p, ox) { const o = W(ox, 0), w = W(ox + p[0], p[2]); return [w[0] - o[0], p[1], w[1] - o[1]]; }
 const FRONT_OFF = 29.9;
+const AR_S = new Float32Array([0.7, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1]);
 function carPose(t, k, ox) {
     const off = [20, 0, -20][k];
     const xc = t.x - t.dir * FRONT_OFF + t.dir * off;
-    const zf = zOn(t.path, xc + 6.9), zr = zOn(t.path, xc - 6.9);
-    let a = -Math.atan2(zf - zr, 13.8);
+    const o = W(ox, 0), wf = W(xc + 6.9, zOn(t.path, xc + 6.9)), wr = W(xc - 6.9, zOn(t.path, xc - 6.9));
+    let a = -Math.atan2(wf[1] - wr[1], wf[0] - wr[0]);
     if (t.dir < 0)
         a += Math.PI;
-    return mmul(mT(xc - ox, 0, (zf + zr) / 2), mRY(a));
+    return mmul(mT((wf[0] + wr[0]) / 2 - o[0], 0, (wf[1] + wr[1]) / 2 - o[1]), mRY(a));
 }
 class Renderer {
     constructor(cv) {
@@ -1543,6 +1870,29 @@ class Renderer {
         lg.set("#ffffff", 0.2, 0, 1, 3.0);
         lg.box(-0.37, -0.115, -0.115, -0.335, 0.115, 0.115);
         this.lamp = this.mk(lg.d);
+        const gg = new Geo(xf);
+        const gc = (x, z) => { const h = hsh(Math.floor(x / 25) + 5000, Math.floor(z / 25) + 5000); return [0.4 + h * 0.07, 0.5 + h * 0.08, 0.28 + h * 0.05]; };
+        for (let zz = -3200; zz < 3200; zz += 100)
+            for (let xx = -3200; xx < 3200; xx += 100)
+                gg.qc([xx, -0.7, zz], [xx + 100, -0.7, zz], [xx + 100, -0.7, zz + 100], [xx, -0.7, zz + 100], gc(xx, zz), gc(xx + 100, zz), gc(xx + 100, zz + 100), gc(xx, zz + 100));
+        this.ground = this.mk(gg.d);
+        const ag = new Geo(xf);
+        for (let k = 0; k < 14; k++) {
+            ag.set(k % 2 ? "#141414" : "#f3c300", 0.35, 0.1);
+            const x0 = 0.2 + k * 0.48;
+            ag.box(x0, -0.045, -0.035, x0 + 0.48, 0.045, 0.035);
+        }
+        ag.set("#ff3b2a", 0.3, 0.1, 0, 0.5);
+        ag.box(3.0, -0.05, -0.04, 3.12, 0.05, 0.04);
+        ag.box(6.0, -0.05, -0.04, 6.12, 0.05, 0.04);
+        ag.set("#2a2a2a", 0.4, 0.4);
+        ag.box(-0.75, -0.11, -0.07, -0.25, 0.11, 0.07);
+        ag.box(-0.25, -0.06, -0.05, 0.25, 0.06, 0.05);
+        this.arm = this.mk(ag.d);
+        const og = new Geo(xf);
+        og.set("#ffffff", 0.2, 0, 1, 3.5);
+        og.box(-0.105, -0.105, -0.075, 0.105, 0.105, 0.075);
+        this.glow = this.mk(og.d);
         this.skyBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuf);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -1564,7 +1914,7 @@ class Renderer {
         this.pMain = prg(VS_MAIN, FS_MAIN, ["aP", "aN", "aC", "aM", "aU"]);
         this.pDepth = prg(VS_DEPTH, FS_DEPTH, ["aP"]);
         this.pSky = prg(VS_SKY, FS_SKY, ["aP"]);
-        for (const n of ["uVP", "uModel", "uCam", "uSun", "uSA", "uSB", "uLVP", "uSh", "uTex", "uUseTex", "uAlpha", "uShRes", "uFogD"])
+        for (const n of ["uVP", "uModel", "uCam", "uSun", "uSA", "uSB", "uLVP", "uSh", "uTex", "uUseTex", "uAlpha", "uShRes", "uFogD", "uDark", "uFogC"])
             this.u[n] = gl.getUniformLocation(this.pMain, n);
         for (const n of ["uVP", "uModel"])
             this.ud[n] = gl.getUniformLocation(this.pDepth, n);
@@ -1660,8 +2010,19 @@ class Renderer {
                 break;
             const xf = { M: ident() };
             const g = new Geo(xf), lab = new Geo(xf);
-            buildChunk(w, ci, g, lab);
-            this.chunks.set(ci, { ci, op: this.mk(g.d), lab: this.mk(lab.d) });
+            const wo = W(ci * CH, 0);
+            BEND.on = true;
+            BEND.rig = false;
+            BEND.ox = wo[0];
+            BEND.oz = wo[1];
+            try {
+                buildChunk(w, ci, g, lab);
+            }
+            finally {
+                BEND.on = false;
+                BEND.rig = false;
+            }
+            this.chunks.set(ci, { ci, op: this.mk(g.d), lab: this.mk(lab.d), wx: wo[0], wz: wo[1] });
             made++;
         }
         for (const [ci, c] of this.chunks)
@@ -1682,7 +2043,7 @@ class Renderer {
         gl.vertexAttribPointer(3, 4, gl.FLOAT, false, S, 36);
         gl.vertexAttribPointer(4, 2, gl.FLOAT, false, S, 52);
     }
-    render(cam, ox, trains, lamps, focus) {
+    render(cam, ox, trains, lamps, focus, xings = []) {
         const gl = this.gl, cv = this.cv, u = this.u;
         const w = cv.width, h = cv.height;
         if (w < 2 || h < 2)
@@ -1692,35 +2053,35 @@ class Renderer {
         const sun = norm3([0.45, 0.78, 0.5]);
         const fc = [Math.round(focus[0] / 4) * 4, 0, Math.round(focus[2] / 4) * 4];
         const lightVP = mmul(mOrtho(-48, 48, -48, 48, 10, 320), mLook(add3(fc, sc3(sun, 160)), fc, [0, 1, 0]));
-        const I = ident();
+        const O = W(ox, 0);
         const items = [];
         for (const t of trains) {
-            const dx = t.x - ox - focus[0];
-            const camd = Math.hypot(t.x - ox - cam.eye[0], zOn(t.path, t.x) - cam.eye[2]);
+            const tw = W(t.x, zOn(t.path, t.x));
+            const camd = Math.hypot(tw[0] - O[0] - cam.eye[0], tw[1] - O[1] - cam.eye[2]);
             if (camd > 1700)
                 continue;
             for (let k = 0; k < 3; k++) {
                 const cm = this.cars[k], M = carPose(t, k, ox);
+                const xk = t.x - t.dir * FRONT_OFF + t.dir * [20, 0, -20][k], dk = darkAt(xk, 0, 1) ? 1 : 0;
                 if (k === 0 && t.hideLead)
                     continue;
                 const e = t.doorT * t.doorT * (3 - 2 * t.doorT);
                 const pOpen = t.doorSide === 2 || t.doorSide * t.dir > 0, nOpen = t.doorSide === 2 || t.doorSide * t.dir < 0;
                 const mL = mmul(M, mT(-e * 0.64, 0, 0)), mR = mmul(M, mT(e * 0.64, 0, 0));
-                items.push({ m: cm.st, M, sa: t.band, sb: t.band2, tex: null, glass: false });
-                items.push({ m: cm.dL, M: pOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: false }, { m: cm.dR, M: pOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: false });
-                items.push({ m: cm.dLn, M: nOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: false }, { m: cm.dRn, M: nOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: false });
-                items.push({ m: cm.lab, M, sa: t.band, sb: t.band2, tex: t.atlas, glass: false });
-                items.push({ m: cm.gl, M, sa: t.band, sb: t.band2, tex: null, glass: true });
-                items.push({ m: cm.gL, M: pOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: true }, { m: cm.gR, M: pOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: true });
-                items.push({ m: cm.gLn, M: nOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: true }, { m: cm.gRn, M: nOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: true });
+                items.push({ m: cm.st, M, sa: t.band, sb: t.band2, tex: null, glass: false, dk });
+                items.push({ m: cm.dL, M: pOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: false, dk }, { m: cm.dR, M: pOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: false, dk });
+                items.push({ m: cm.dLn, M: nOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: false, dk }, { m: cm.dRn, M: nOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: false, dk });
+                items.push({ m: cm.lab, M, sa: t.band, sb: t.band2, tex: t.atlas, glass: false, dk });
+                items.push({ m: cm.gl, M, sa: t.band, sb: t.band2, tex: null, glass: true, dk });
+                items.push({ m: cm.gL, M: pOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: true, dk }, { m: cm.gR, M: pOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: true, dk });
+                items.push({ m: cm.gLn, M: nOpen ? mL : M, sa: t.band, sb: t.band2, tex: null, glass: true, dk }, { m: cm.gRn, M: nOpen ? mR : M, sa: t.band, sb: t.band2, tex: null, glass: true, dk });
                 if (camd < 400) {
                     const ang = -t.dist / 0.43 * t.dir;
                     for (const bx of [-6.9, 6.9])
                         for (const o of [-1.05, 1.05])
-                            items.push({ m: this.wheel, M: mmul(M, mmul(mT(bx + o, 0.43, 0), mRZ(ang))), sa: t.band, sb: t.band2, tex: null, glass: false });
+                            items.push({ m: this.wheel, M: mmul(M, mmul(mT(bx + o, 0.43, 0), mRZ(ang))), sa: t.band, sb: t.band2, tex: null, glass: false, dk });
                 }
             }
-            void dx;
         }
         gl.enable(gl.DEPTH_TEST);
         gl.disable(gl.CULL_FACE);
@@ -1741,11 +2102,12 @@ class Renderer {
                 this.bindMesh(it.m);
                 gl.drawArrays(gl.TRIANGLES, 0, it.m.n);
             }
+            const fs = projS(fc[0] + O[0], fc[2] + O[1])[0];
             for (const c of chunkList) {
-                const cx = c.ci * CH - ox;
-                if (cx > fc[0] + 60 || cx + CH < fc[0] - 60)
+                const cx = c.ci * CH;
+                if (cx > fs + 70 || cx + CH < fs - 70)
                     continue;
-                gl.uniformMatrix4fv(this.ud.uModel, false, mT(cx, 0, 0));
+                gl.uniformMatrix4fv(this.ud.uModel, false, mT(c.wx - O[0], 0, c.wz - O[1]));
                 this.bindMesh(c.op);
                 gl.drawArrays(gl.TRIANGLES, 0, c.op.n);
             }
@@ -1783,6 +2145,11 @@ class Renderer {
         gl.uniformMatrix4fv(u.uLVP, false, this.shadows ? lightVP : mOrtho(-0.001, 0.001, -0.001, 0.001, 0, 0.001));
         gl.uniform1f(u.uShRes, this.SR);
         gl.uniform1f(u.uFogD, 0.0016);
+        const cp = projS(pos[0] + O[0], pos[2] + O[1]), ct = tunAt(cp[0]), camDark = ct !== null && cp[1] < ct[2] + 0.5 && pos[1] < 8;
+        gl.uniform3fv(u.uFogC, camDark ? [0.03, 0.03, 0.035] : [0.78, 0.85, 0.93]);
+        gl.uniform1f(u.uDark, 0);
+        if (camDark)
+            gl.uniform1f(u.uFogD, 0.004);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.shTex);
         gl.uniform1i(u.uSh, 0);
@@ -1794,16 +2161,48 @@ class Renderer {
             return; gl.uniformMatrix4fv(u.uModel, false, M); this.bindMesh(m); gl.drawArrays(gl.TRIANGLES, 0, m.n); };
         gl.uniform3fv(u.uSA, [1, 1, 1]);
         gl.uniform3fv(u.uSB, [1, 1, 1]);
+        const ga = W(projS(pos[0] + O[0], pos[2] + O[1])[0], 0);
+        const gx = Math.round(ga[0] / 800) * 800, gz = Math.round(ga[1] / 800) * 800;
+        draw(this.ground, mT(gx - O[0], 0, gz - O[1]));
         for (const c of chunkList)
-            draw(c.op, mT(c.ci * CH - ox, 0, 0));
+            draw(c.op, mT(c.wx - O[0], 0, c.wz - O[1]));
+        const at = (s, y, n) => { const q = W(s, n); return mmul(mT(q[0] - O[0], y, q[1] - O[1]), mRY(-q[2])); };
         for (const l of lamps) {
             gl.uniform3fv(u.uSA, hex(l.col));
-            draw(this.lamp, mT(l.x - ox, 3.32 + l.k * 0.45, l.z));
+            draw(this.lamp, mmul(at(l.x, 3.32 + l.k * 0.45, l.z), mT(0, 0, 0)));
         }
+        gl.uniform3fv(u.uSA, [1, 1, 1]);
+        for (const x of xings)
+            for (const un of x.units) {
+                const ang = 1.4 * (1 - x.arm), awayN = un.n - un.side * 0.5;
+                draw(this.arm, mmul(at(un.s, 0.95, awayN), mmul(un.side > 0 ? mRY(Math.PI) : ident(), mRZ(ang))));
+            }
+        gl.uniform3fv(u.uSA, hex("#ff2414"));
+        for (const x of xings)
+            if (x.flash >= 0)
+                for (const un of x.units) {
+                    const k = x.flash === 0 ? -1 : 1;
+                    draw(this.glow, at(un.s + k * 0.42, 3.0, un.n));
+                }
+        gl.uniform3fv(u.uSA, hex("#ffb020"));
+        for (const x of xings)
+            for (const un of x.units) {
+                if (x.dirUp)
+                    draw(this.glow, mmul(at(un.s - 0.12, 2.57, un.n), AR_S));
+                if (x.dirDn)
+                    draw(this.glow, mmul(at(un.s + 0.12, 2.57, un.n), AR_S));
+            }
+        gl.uniform3fv(u.uSA, [1, 1, 1]);
         let lastSA = "", lastSB = "";
+        let lastDk = 0;
+        const setDk = (d) => { if (d !== lastDk) {
+            gl.uniform1f(u.uDark, d);
+            lastDk = d;
+        } };
         for (const it of items) {
             if (it.glass || it.tex)
                 continue;
+            setDk(it.dk);
             if (it.sa !== lastSA) {
                 gl.uniform3fv(u.uSA, hex(it.sa));
                 lastSA = it.sa;
@@ -1814,24 +2213,30 @@ class Renderer {
             }
             draw(it.m, it.M);
         }
+        setDk(0);
         gl.uniform1f(u.uUseTex, 1);
         gl.bindTexture(gl.TEXTURE_2D, this.signTex);
         for (const c of chunkList)
-            draw(c.lab, mT(c.ci * CH - ox, 0, 0));
+            draw(c.lab, mT(c.wx - O[0], 0, c.wz - O[1]));
         for (const it of items) {
             if (!it.tex)
                 continue;
+            setDk(it.dk);
             gl.bindTexture(gl.TEXTURE_2D, it.tex);
             draw(it.m, it.M);
         }
+        setDk(0);
         gl.uniform1f(u.uUseTex, 0);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
         gl.uniform1f(u.uAlpha, 0.42);
         for (const it of items)
-            if (it.glass)
+            if (it.glass) {
+                setDk(it.dk);
                 draw(it.m, it.M);
+            }
+        setDk(0);
         gl.depthMask(true);
         gl.disable(gl.BLEND);
         gl.uniform1f(u.uAlpha, 1);
@@ -1931,7 +2336,7 @@ function simRunTimes(route, path, stops) {
     }
     return out;
 }
-const VIEWS = ["運転台", "後方追従", "側面", "沿線", "俯瞰"];
+const VIEWS = ["運転台", "後方追従", "側面", "沿線", "俯瞰", "フリー"];
 const NOTCH_L = ["EB", "B7", "B6", "B5", "B4", "B3", "B2", "B1", "N", "P1", "P2", "P3", "P4", "P5"];
 function hms(s) { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60, x = s % 60; return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + ":" + String(x).padStart(2, "0"); }
 function hm(s) { return hms(s).slice(0, 5) + "'" + hms(s).slice(6, 8); }
@@ -1949,6 +2354,8 @@ class Snd {
         this.ng = null;
         this.nf = null;
         this.on = true;
+        this.bellT = 0;
+        this.bellOn = true;
     }
     init() {
         if (this.ctx)
@@ -2034,6 +2441,30 @@ class Snd {
     horn() { this.tone([440, 440], 0.7, "square", 0.05); }
     chime() { this.tone([988, 784], 0.6, "sine", 0.12); }
     doorChime() { this.tone([1175, 880, 1175, 880], 0.32, "sine", 0.09); }
+    bell(level, dt) {
+        const c = this.ctx;
+        if (!c || !this.on || !this.bellOn || level <= 0.01) {
+            this.bellT = 0;
+            return;
+        }
+        this.bellT -= dt;
+        if (this.bellT > 0)
+            return;
+        this.bellT = 0.42;
+        const t = c.currentTime + 0.005, v = Math.min(0.06, 0.06 * level);
+        for (const f of [740, 1480]) {
+            const o = c.createOscillator(), g = c.createGain();
+            o.type = f > 1000 ? "sine" : "square";
+            o.frequency.value = f;
+            g.gain.setValueAtTime(0, t);
+            g.gain.linearRampToValueAtTime(f > 1000 ? v * 0.5 : v, t + 0.004);
+            g.gain.exponentialRampToValueAtTime(0.0005, t + 0.3);
+            o.connect(g);
+            g.connect(c.destination);
+            o.start(t);
+            o.stop(t + 0.33);
+        }
+    }
 }
 function startGame(root, opt) {
     const test = !!(opt && opt.test);
@@ -2052,12 +2483,16 @@ function startGame(root, opt) {
     }
     catch (e) {
         el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center", String(e), root);
-        return { dispose() { clearEl(root); }, debug: { start() { }, fast() { }, state() { return { error: String(e) }; }, view() { }, scale() { } } };
+        return { dispose() { clearEl(root); }, debug: { freeCam() { }, freeStep() { }, start() { }, fast() { }, state() { return { error: String(e) }; }, view() { }, scale() { } } };
     }
     const snd = new Snd();
     // ---- state ----
     let route = buildRoute("main");
+    setAlign(route);
     let world = { route, sigs: [], player: [] };
+    let xst = [];
+    const fcam = { x: 0, y: 2, z: 0, az: 0.9, el: 0.32, d: 70, follow: true, init: false };
+    const keysDown = new Set();
     let trains = [];
     let player = null;
     let recs = [];
@@ -2103,6 +2538,10 @@ function startGame(root, opt) {
     function setup() {
         const type = TYPES.find((t) => t.id === selType) ?? TYPES[0];
         route = buildRoute(selDest);
+        setAlign(route);
+        xst = route.xings.map((c) => ({ c, units: xingUnits(route, c), arm: 0, warn: 0, active: false, flashT: 0, dirUp: false, dirDn: false, downCount: 0 }));
+        fcam.init = false;
+        fcam.follow = true;
         const stops = selDest === "main" ? type.main : type.branch;
         const ppath = downPath(selDest, type.quad);
         const sigs = [];
@@ -2748,8 +3187,48 @@ function startGame(root, opt) {
             L("終点到着 運転終了");
         }
     }
+    function xingStep(dt) {
+        for (const x of xst) {
+            let act = false, up = false, dn = false;
+            for (const t of trains) {
+                if (t.state === "parked")
+                    continue;
+                if (Math.abs(zOn(t.path, x.c)) > 30)
+                    continue;
+                const ahead = (x.c - t.x) * t.dir, rearAhead = (x.c - (t.x - t.dir * 60)) * t.dir;
+                const near = (ahead > -2 && ahead < Math.max(200, t.v * 28)) || (ahead <= -2 && rearAhead > -6);
+                if (near) {
+                    act = true;
+                    if (t.dir > 0)
+                        dn = true;
+                    else
+                        up = true;
+                }
+            }
+            if (act && !x.active)
+                x.warn = 0;
+            x.active = act;
+            x.dirUp = up;
+            x.dirDn = dn;
+            if (act) {
+                x.warn += dt;
+                x.flashT += dt;
+                if (x.warn > 4) {
+                    const was = x.arm;
+                    x.arm = Math.min(1, x.arm + dt / 6);
+                    if (was < 1 && x.arm >= 1)
+                        x.downCount++;
+                }
+            }
+            else {
+                x.flashT = 0;
+                x.arm = Math.max(0, x.arm - dt / 5);
+            }
+        }
+    }
     function simStep(dt) {
         clock += dt;
+        xingStep(dt);
         updateSegs();
         updateSignals();
         if (player && phase === "run")
@@ -2847,13 +3326,25 @@ function startGame(root, opt) {
         if (!p)
             return { eye: [0, 10, 30], at: [0, 0, 0], fov: 0.8 };
         const xc = p.x - p.dir * FRONT_OFF, zc = zOn(p.path, xc);
-        const tgt = [xc - ox, 2.0, zc];
+        const tgtL = [xc - ox, 2.0, zc], tgt = toW(tgtL, ox);
         if (phase === "menu") {
             menuAz += 0.0016;
             const d = 70;
-            return { eye: [tgt[0] + d * Math.cos(0.35) * Math.sin(menuAz - 1.2), 2 + d * Math.sin(0.35), tgt[2] + d * Math.cos(0.35) * Math.cos(menuAz - 1.2)], at: tgt, fov: 0.8 };
+            return { eye: toW([tgtL[0] + d * Math.cos(0.35) * Math.sin(menuAz - 1.2), 2 + d * Math.sin(0.35), tgtL[2] + d * Math.cos(0.35) * Math.cos(menuAz - 1.2)], ox), at: tgt, fov: 0.8 };
         }
         const v = VIEWS[viewI];
+        if (v === "フリー") {
+            const O = W(ox, 0);
+            if (fcam.follow || !fcam.init) {
+                const tw = W(xc, zc);
+                fcam.x = tw[0];
+                fcam.z = tw[1];
+                fcam.y = 2;
+                fcam.init = true;
+            }
+            const ce = Math.cos(fcam.el), tx = fcam.x - O[0], tz = fcam.z - O[1];
+            return { eye: [tx + fcam.d * ce * Math.sin(fcam.az), Math.max(0.3, fcam.y + fcam.d * Math.sin(fcam.el)), tz + fcam.d * ce * Math.cos(fcam.az)], at: [tx, fcam.y, tz], fov: 0.85 };
+        }
         if (v === "運転台") {
             const M = carPose({ x: p.x, dir: p.dir, path: p.path, doorT: 0, doorSide: 0, band: "", band2: "", atlas: null, dist: 0, hideLead: true }, 0, ox);
             const tp = (q) => [M[0] * q[0] + M[4] * q[1] + M[8] * q[2] + M[12], M[1] * q[0] + M[5] * q[1] + M[9] * q[2] + M[13], M[2] * q[0] + M[6] * q[1] + M[10] * q[2] + M[14]];
@@ -2866,7 +3357,7 @@ function startGame(root, opt) {
                 cam.tsX = p.x + p.dir * (p.v < 3 ? 140 : 320);
             const zt = zOn(p.path, cam.tsX);
             const bd = bandAt(world, cam.tsX);
-            return { eye: [cam.tsX - ox, 1.6, Math.min(zt - 7, bd[0] - 4)], at: [p.x - ox - p.dir * 25, 2.2, zOn(p.path, p.x - 25)], fov: 0.7 };
+            return { eye: toW(tunClamp([cam.tsX - ox, 1.6, Math.min(zt - 7, bd[0] - 4)], ox, zt), ox), at: toW([p.x - ox - p.dir * 25, 2.2, zOn(p.path, p.x - 25)], ox), fov: 0.7 };
         }
         let az = cam.az, elv = cam.el, d = cam.d;
         if (v === "側面") {
@@ -2879,8 +3370,55 @@ function startGame(root, opt) {
             d = cam.d * 2.6;
         }
         const ce = Math.cos(elv);
-        const eye = [tgt[0] + d * ce * Math.sin(az), Math.max(0.5, tgt[1] + d * Math.sin(elv)), tgt[2] + d * ce * Math.cos(az)];
-        return { eye, at: tgt, fov: 0.8 };
+        const eye = [tgtL[0] + d * ce * Math.sin(az), Math.max(0.5, tgtL[1] + d * Math.sin(elv)), tgtL[2] + d * ce * Math.cos(az)];
+        return { eye: toW(tunClamp(eye, ox, zc), ox), at: tgt, fov: 0.8 };
+    }
+    function tunClamp(e, ox, zc) {
+        const tn = tunAt(e[0] + ox);
+        if (!tn)
+            return e;
+        const hw = tn[2] - 1.0;
+        return [e[0], Math.min(e[1], 5.6), Math.max(-hw, Math.min(hw, e[2])) + 0 * zc];
+    }
+    function freeMove(dt) {
+        if (VIEWS[viewI] !== "フリー" || keysDown.size === 0)
+            return;
+        const sp = Math.max(12, fcam.d * 0.9) * (keysDown.has("shift") ? 4 : 1) * dt;
+        const fx = -Math.sin(fcam.az), fz = -Math.cos(fcam.az), rx = Math.cos(fcam.az), rz = -Math.sin(fcam.az);
+        let mx = 0, mz = 0, my = 0;
+        if (keysDown.has("w")) {
+            mx += fx;
+            mz += fz;
+        }
+        if (keysDown.has("s")) {
+            mx -= fx;
+            mz -= fz;
+        }
+        if (keysDown.has("d")) {
+            mx += rx;
+            mz += rz;
+        }
+        if (keysDown.has("a")) {
+            mx -= rx;
+            mz -= rz;
+        }
+        if (keysDown.has("e"))
+            my += 1;
+        if (keysDown.has("q"))
+            my -= 1;
+        if (mx || mz || my) {
+            fcam.follow = false;
+            fcam.x += mx * sp;
+            fcam.z += mz * sp;
+            fcam.y = Math.max(-0.5, Math.min(400, fcam.y + my * sp * 0.6));
+        }
+    }
+    function freePan(dx, dy) {
+        const k = fcam.d * 0.0018;
+        const fx = -Math.sin(fcam.az), fz = -Math.cos(fcam.az), rx = Math.cos(fcam.az), rz = -Math.sin(fcam.az);
+        fcam.follow = false;
+        fcam.x += -dx * k * rx + dy * k * fx;
+        fcam.z += -dx * k * rz + dy * k * fz;
     }
     // ---- HUD ----
     function rr(x, y, w, h, r, fill) { hctx.fillStyle = fill; hctx.beginPath(); hctx.moveTo(x + r, y); hctx.arcTo(x + w, y, x + w, y + h, r); hctx.arcTo(x + w, y + h, x, y + h, r); hctx.arcTo(x, y + h, x, y, r); hctx.arcTo(x, y, x + w, y, r); hctx.closePath(); hctx.fill(); }
@@ -2928,6 +3466,28 @@ function startGame(root, opt) {
             hctx.ellipse(q[0], q[1], 9, 3, 0, 0, Math.PI * 2);
             hctx.stroke();
         }
+        hctx.lineWidth = 5;
+        hctx.strokeStyle = "rgba(90,70,50,0.95)";
+        for (const tn of TUN_M) {
+            hctx.beginPath();
+            hctx.moveTo(mapX(tn[0], mx, w), yM);
+            hctx.lineTo(mapX(tn[1], mx, w), yM);
+            hctx.stroke();
+        }
+        for (const tn of TUN_B) {
+            const a = bpt(tn[0]), b = bpt(tn[1]);
+            hctx.beginPath();
+            hctx.moveTo(a[0], a[1]);
+            hctx.lineTo(b[0], b[1]);
+            hctx.stroke();
+        }
+        hctx.lineWidth = 1.4;
+        const xmark = (q, c) => { const xs2 = xst.find((s) => s.c === c); hctx.strokeStyle = xs2 && xs2.active ? "#ff5252" : "#ffd54f"; hctx.lineWidth = 1.6; hctx.beginPath(); hctx.moveTo(q[0] - 3, q[1] - 3); hctx.lineTo(q[0] + 3, q[1] + 3); hctx.moveTo(q[0] + 3, q[1] - 3); hctx.lineTo(q[0] - 3, q[1] + 3); hctx.stroke(); };
+        for (const c of XING_C.concat(XING_M))
+            xmark([mapX(c, mx, w), yM], c);
+        for (const c of XING_B)
+            xmark(bpt(c), c);
+        hctx.lineWidth = 1.4;
         const myStops = player ? player.stops : [];
         const stDot = (q, st, below) => {
             const stop = myStops.includes(st);
@@ -2971,7 +3531,7 @@ function startGame(root, opt) {
                 txt("自列車", q[0], q[1] - 14, 10, "#ffeb3b", "center");
             }
         }
-        txt("▶ 自列車　▲ 他列車（色＝種別）", x0 + 10, y0 + h - 10, 9.5, "#90a4ae", "left", false);
+        txt("▶ 自列車　▲ 他列車　✕ 踏切　━ トンネル", x0 + 10, y0 + h - 10, 9.5, "#90a4ae", "left", false);
     }
     function drawGauge(cx, cy, r, v, lim) {
         hctx.fillStyle = "rgba(8,10,14,0.85)";
@@ -3134,7 +3694,7 @@ function startGame(root, opt) {
             txt(Math.round(s.x - p.x) + "m", sx0 + 76, sy0 + 64, 12, "#fff", "center");
         }
         rr(sx0 + 10, sy0 + 94, 92, 18, 4, "#fff");
-        txt("制限 " + Math.round(lim), sx0 + 56, sy0 + 103, 12, "#c62828", "center");
+        txt((curveR(route, p.x) > 0 ? "曲線 制限 " : "制限 ") + Math.round(lim), sx0 + 56, sy0 + 103, 12, "#c62828", "center");
         // next limit
         let nl = -1, nd = 0;
         for (let dd = 10; dd < 1200; dd += 10) {
@@ -3146,7 +3706,7 @@ function startGame(root, opt) {
             }
         }
         if (nl > 0)
-            txt("→ " + Math.round(nl) + " (" + nd + "m先)", sx0 + 56, sy0 + 126, 10.5, "#ffcc80", "center");
+            txt("→ " + (curveR(route, p.x + nd) > 0 ? "曲線" : "") + Math.round(nl) + " (" + nd + "m先)", sx0 + 56, sy0 + 126, 10.5, "#ffcc80", "center");
         // lamps
         const lx = sx0 + 124, ly = sy0 + 4;
         const lamp = (label, on, col, y) => { rr(lx, y, 64, 20, 4, on ? col : "rgba(8,10,14,0.82)"); txt(label, lx + 32, y + 10, 11, on ? "#111" : "#78909c", "center"); };
@@ -3229,7 +3789,7 @@ function startGame(root, opt) {
     const resultBox = el("div", "background:rgba(12,16,22,0.95);border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:16px 18px;max-width:560px;width:100%;max-height:100%;overflow:auto;box-sizing:border-box", undefined, resultWrap);
     const helpWrap = el("div", "position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:12px;background:rgba(5,8,12,0.55)", undefined, root);
     const help = el("div", "background:rgba(12,16,22,0.96);border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:16px 18px;max-width:560px;width:100%;max-height:100%;overflow:auto;box-sizing:border-box;font-size:13px;line-height:1.7;white-space:pre-line", undefined, helpWrap);
-    help.textContent = "【操作方法】\n↑ / W：力行側へ（P1〜P5）　↓ / S：ブレーキ側へ（B1〜B7）\nSpace：ノッチオフ（N）　E：非常ブレーキ\nA：左ドア開　D：右ドア開　F：ドア閉\n1〜8：車内放送（発車案内・次は・まもなく・ドア閉・乗換・交換待ち・終点・遅延）\nH：警笛　C：視点切替　M：自動/手動　T：時間倍率　P：一時停止\nドラッグ：視点回転（運転台では見回し）　ホイール/ピンチ：ズーム\n\n【ルール】\n・信号：緑=進行、黄=注意（45km/h以下）、赤=停止。赤信号冒進や速度超過はATSが作動し減点。\n・停車駅では停止位置目標（±0.3m以内で満点）に止め、ホーム側のドアを開けます。\n・単線区間では交換駅で対向列車の到着を待ち、出発信号が進行になってから発車します。\n・採点：停止位置精度・定時性・乗り心地（急なノッチ操作や停止時の衝動で減点）＋放送ボーナス。\n・路線・駅名はすべて架空です。";
+    help.textContent = "【操作方法】\n↑ / W：力行側へ（P1〜P5）　↓ / S：ブレーキ側へ（B1〜B7）\nSpace：ノッチオフ（N）　E：非常ブレーキ\nA：左ドア開　D：右ドア開　F：ドア閉\n1〜8：車内放送（発車案内・次は・まもなく・ドア閉・乗換・交換待ち・終点・遅延）\nH：警笛　C：視点切替　M：自動/手動　T：時間倍率　P：一時停止\nドラッグ：視点回転（運転台では見回し）　ホイール/ピンチ：ズーム\n【フリー視点】（C で「フリー」に切替）\n左ドラッグ：回転　右ドラッグ / Shift+ドラッグ / 2本指ドラッグ：平行移動　ホイール / ピンチ：ズーム\nW A S D：前後左右へ移動　Q / E：下降 / 上昇　Shift押しながら：高速　G：列車追従 ON/OFF　R：リセット\n※フリー視点中は W/S/A/D/E が移動に割り当てられます。運転は ↑ / ↓ / Space と画面ボタンで行えます。\n\n【ルール】\n・信号：緑=進行、黄=注意（45km/h以下）、赤=停止。赤信号冒進や速度超過はATSが作動し減点。\n・停車駅では停止位置目標（±0.3m以内で満点）に止め、ホーム側のドアを開けます。\n・単線区間では交換駅で対向列車の到着を待ち、出発信号が進行になってから発車します。\n・採点：停止位置精度・定時性・乗り心地（急なノッチ操作や停止時の衝動で減点）＋放送ボーナス。\n・路線・駅名はすべて架空です。";
     btn("閉じる", () => { helpWrap.style.display = "none"; paused = false; }, help, "#1e88e5");
     function buildMenu() {
         clearEl(menu);
@@ -3274,6 +3834,22 @@ function startGame(root, opt) {
             return;
         const k = e.key.toLowerCase();
         let used = true;
+        if (VIEWS[viewI] === "フリー" && ["w", "a", "s", "d", "q", "e", "shift", "g", "r"].includes(k)) {
+            if (k === "g") {
+                fcam.follow = !fcam.follow;
+                toast(fcam.follow ? "フリー視点：列車追従 ON" : "フリー視点：追従 OFF", "#b3e5fc");
+            }
+            else if (k === "r") {
+                fcam.follow = true;
+                fcam.az = 0.9;
+                fcam.el = 0.32;
+                fcam.d = 70;
+            }
+            else
+                keysDown.add(k);
+            e.preventDefault();
+            return;
+        }
         if (k === "arrowup" || k === "w")
             setNotch(notch + 1);
         else if (k === "arrowdown" || k === "s")
@@ -3313,15 +3889,45 @@ function startGame(root, opt) {
         }
     };
     root.addEventListener("keydown", onKey);
+    const onKeyUp = (e) => { keysDown.delete(e.key.toLowerCase()); };
+    const onBlur = () => { keysDown.clear(); };
+    root.addEventListener("keyup", onKeyUp);
+    root.addEventListener("blur", onBlur);
     const ptrs = new Map();
-    const onDown = (e) => { ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); try {
-        root.setPointerCapture(e.pointerId);
+    const onDown = (e) => { ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey }); try {
+        cv.setPointerCapture(e.pointerId);
     }
     catch (_x) { /* */ } root.focus(); annMenu.style.display = "none"; };
     const onMove = (e) => {
         const q = ptrs.get(e.pointerId);
         if (!q)
             return;
+        if (VIEWS[viewI] === "フリー") {
+            const dx = e.clientX - q.x, dy = e.clientY - q.y;
+            if (ptrs.size === 1) {
+                if (q.pan || e.shiftKey)
+                    freePan(dx, dy);
+                else {
+                    fcam.az -= dx * 0.006;
+                    fcam.el = Math.max(-0.15, Math.min(1.5, fcam.el + dy * 0.004));
+                }
+                q.x = e.clientX;
+                q.y = e.clientY;
+            }
+            else {
+                const ps = Array.from(ptrs.values()).slice(0, 2);
+                const d0 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+                const m0x = (ps[0].x + ps[1].x) / 2, m0y = (ps[0].y + ps[1].y) / 2;
+                q.x = e.clientX;
+                q.y = e.clientY;
+                const d1 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+                const m1x = (ps[0].x + ps[1].x) / 2, m1y = (ps[0].y + ps[1].y) / 2;
+                if (d0 > 1 && d1 > 1)
+                    fcam.d = Math.max(3, Math.min(1500, fcam.d * d0 / d1));
+                freePan(m1x - m0x, m1y - m0y);
+            }
+            return;
+        }
         if (ptrs.size === 1) {
             const dx = e.clientX - q.x, dy = e.clientY - q.y;
             if (VIEWS[viewI] === "運転台") {
@@ -3346,14 +3952,19 @@ function startGame(root, opt) {
         }
     };
     const onUp = (e) => { ptrs.delete(e.pointerId); };
-    const onWheel = (e) => { e.preventDefault(); cam.d = Math.max(8, Math.min(250, cam.d * Math.exp(e.deltaY * 0.001))); };
+    const onWheel = (e) => { e.preventDefault(); if (VIEWS[viewI] === "フリー") {
+        fcam.d = Math.max(3, Math.min(1500, fcam.d * Math.exp(e.deltaY * 0.0012)));
+        return;
+    } cam.d = Math.max(8, Math.min(250, cam.d * Math.exp(e.deltaY * 0.001))); };
     cv.addEventListener("pointerdown", onDown);
     cv.addEventListener("pointermove", onMove);
     cv.addEventListener("pointerup", onUp);
     cv.addEventListener("pointercancel", onUp);
     cv.addEventListener("wheel", onWheel, { passive: false });
+    const onCtx = (e) => { e.preventDefault(); };
+    cv.addEventListener("contextmenu", onCtx);
     // ---- loop ----
-    let alive = true, raf = 0, last = performance.now(), acc = 0;
+    let alive = true, raf = 0, last = performance.now(), acc = 0, frameDt = 0.016;
     const resize = () => { const dpr = Math.min(window.devicePixelRatio || 1, 1.5); const w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr)); if (cv.width !== w || cv.height !== h) {
         cv.width = w;
         cv.height = h;
@@ -3366,8 +3977,9 @@ function startGame(root, opt) {
         if (!p)
             return;
         const ox = Math.floor(p.x / 512) * 512;
-        const c = camera(ox);
-        R.ensureChunks(c.eye[0] + ox + (VIEWS[viewI] === "運転台" ? 300 : 0), 1);
+        const c = camera(ox), vw = VIEWS[viewI], O = W(ox, 0);
+        const cs = vw === "運転台" ? p.x + 300 * p.dir : vw === "フリー" ? projS(fcam.x, fcam.z)[0] : projS(c.eye[0] + O[0], c.eye[2] + O[1])[0];
+        R.ensureChunks(cs, vw === "フリー" ? 2 : 1);
         for (const t of trains)
             t.hideLead = t.player && phase === "run" && VIEWS[viewI] === "運転台";
         const lamps = [];
@@ -3377,7 +3989,20 @@ function startGame(root, opt) {
             lamps.push({ x: s.x, z: s.z, k: s.aspect === 0 ? 0 : s.aspect === 1 ? 1 : 2, col: s.aspect === 0 ? "#ff2a1a" : s.aspect === 1 ? "#ffc21a" : "#2aff6a" });
         }
         const xc = p.x - p.dir * FRONT_OFF;
-        R.render(c, ox, trains, lamps, [xc - ox, 0, zOn(p.path, xc)]);
+        const rx = xst.filter((x) => Math.abs(x.c - cs) < 1600).map((x) => ({ units: x.units, arm: x.arm, flash: x.active ? (Math.floor(x.flashT * 2.6) % 2) : -1, dirUp: x.active && x.dirUp, dirDn: x.active && x.dirDn }));
+        const foc = vw === "フリー" ? [c.at[0], 0, c.at[2]] : toW([xc - ox, 0, zOn(p.path, xc)], ox);
+        R.render(c, ox, trains, lamps, foc, rx);
+        let bl = 0;
+        if (phase === "run" && !paused) {
+            const ew = [c.eye[0] + O[0], c.eye[2] + O[1]];
+            for (const x of xst)
+                if (x.active) {
+                    const xw = W(x.c, 0);
+                    const d = Math.hypot(xw[0] - ew[0], xw[1] - ew[1]);
+                    bl = Math.max(bl, 1 - d / 450);
+                }
+        }
+        snd.bell(bl, frameDt);
         drawHUD();
     }
     function tick(now) {
@@ -3385,6 +4010,8 @@ function startGame(root, opt) {
             return;
         const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
         last = now;
+        frameDt = dt;
+        freeMove(dt);
         if (!paused && (phase === "run" || phase === "result")) {
             acc += dt * timeScale;
             let n = 0;
@@ -3406,7 +4033,7 @@ function startGame(root, opt) {
     R.ensureChunks(0, 99);
     raf = requestAnimationFrame(tick);
     return {
-        dispose() { alive = false; cancelAnimationFrame(raf); ro.disconnect(); root.removeEventListener("keydown", onKey); if (voiceOK)
+        dispose() { alive = false; cancelAnimationFrame(raf); ro.disconnect(); root.removeEventListener("keydown", onKey); root.removeEventListener("keyup", onKeyUp); root.removeEventListener("blur", onBlur); if (voiceOK)
             window.speechSynthesis.cancel(); if (snd.ctx)
             void snd.ctx.close(); R.dispose(); clearEl(root); },
         debug: {
@@ -3416,7 +4043,15 @@ function startGame(root, opt) {
                 if (phase !== "run")
                     break;
             } },
-            state() { return { phase, x: player ? player.x : 0, v: player ? player.v * 3.6 : 0, clock: hms(clock), si: player ? player.si : 0, crossings, log: log.slice(), trains: trains.map((t) => t.ai + "#" + t.id + "@" + Math.round(t.x) + ":" + t.state), segs: route.segs.map((s) => s.res), result: resultBox.textContent }; },
+            state() { return { phase, x: player ? player.x : 0, v: player ? player.v * 3.6 : 0, clock: hms(clock), si: player ? player.si : 0, crossings, log: log.slice(), trains: trains.map((t) => t.ai + "#" + t.id + "@" + Math.round(t.x) + ":" + t.state), segs: route.segs.map((s) => s.res), result: resultBox.textContent, xings: xst.map((x) => ({ c: x.c, arm: Math.round(x.arm * 100) / 100, active: x.active, down: x.downCount })), free: { ...fcam }, keys: Array.from(keysDown) }; },
+            freeCam(o) { if (o.s !== undefined) {
+                const q = W(o.s, o.n ?? 0);
+                fcam.x = q[0];
+                fcam.z = q[1];
+                fcam.follow = false;
+                fcam.init = true;
+            } Object.assign(fcam, o); },
+            freeStep(sec) { freeMove(sec); },
             view(i) { viewI = i; cam.tsX = 0; viewBtn.textContent = "視点: " + VIEWS[viewI]; },
             scale(k) { timeScale = k; },
         },

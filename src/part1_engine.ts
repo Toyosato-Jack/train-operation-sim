@@ -64,7 +64,14 @@ class Geo {
     let nx = M[0] * n[0] + M[4] * n[1] + M[8] * n[2], ny = M[1] * n[0] + M[5] * n[1] + M[9] * n[2], nz = M[2] * n[0] + M[6] * n[1] + M[10] * n[2];
     const l = Math.hypot(nx, ny, nz);
     if (l < 1e-12) { nx = 0; ny = 1; nz = 0; } else { nx /= l; ny /= l; nz /= l; }
-    this.d.push(M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14], nx, ny, nz, this.c[0], this.c[1], this.c[2], this.m[0], this.m[1], this.m[2], this.m[3], u, w);
+    let px = M[0] * x + M[4] * y + M[8] * z + M[12], py = M[1] * x + M[5] * y + M[9] * z + M[13], pz = M[2] * x + M[6] * y + M[10] * z + M[14], dk = 0;
+    if (BEND.on) {
+      let wx: number, wz: number, c: number, s: number;
+      if (BEND.rig) { const dx = px - BEND.rs, dz = pz - BEND.rn; c = BEND.rc; s = BEND.rsn; wx = BEND.ax + dx * c - dz * s; wz = BEND.az + dx * s + dz * c; }
+      else { const a = alAt(px); c = Math.cos(a[2]); s = Math.sin(a[2]); wx = a[0] - pz * s; wz = a[1] + pz * c; if (darkAt(px, pz, py)) dk = 10; }
+      const tnx = nx * c - nz * s, tnz = nx * s + nz * c; nx = tnx; nz = tnz; px = wx - BEND.ox; pz = wz - BEND.oz;
+    }
+    this.d.push(px, py, pz, nx, ny, nz, this.c[0], this.c[1], this.c[2], this.m[0], this.m[1], this.m[2] + dk, this.m[3], u, w);
   }
   tri(a: V3, b: V3, c: V3): void { const n = cross3(sub3(b, a), sub3(c, a)); this.v(a, n); this.v(b, n); this.v(c, n); }
   quad(a: V3, b: V3, c: V3, d: V3, uv?: number[]): void {
@@ -530,7 +537,7 @@ const VS_MAIN = [
 ].join("\n");
 const FS_MAIN = PREC + [
   "uniform vec3 uCam; uniform vec3 uSun; uniform vec3 uSA; uniform vec3 uSB; uniform mat4 uLVP;",
-  "uniform sampler2D uSh; uniform sampler2D uTex; uniform float uUseTex; uniform float uAlpha; uniform float uShRes; uniform float uFogD;",
+  "uniform sampler2D uSh; uniform sampler2D uTex; uniform float uUseTex; uniform float uAlpha; uniform float uShRes; uniform float uFogD; uniform float uDark; uniform vec3 uFogC;",
   "varying vec3 vW; varying vec3 vN; varying vec3 vC; varying vec4 vM; varying vec2 vU;",
   GL_SKY,
   "float unpack(vec4 c){ return dot(c, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0)); }",
@@ -540,28 +547,28 @@ const FS_MAIN = PREC + [
   " for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++){ float d=unpack(texture2D(uSh,q.xy+vec2(float(i),float(j))*t)); s+= (q.z-0.0004>d)?0.0:1.0; }",
   " return s/9.0; }",
   "void main(){",
-  " vec3 base=vC; float id=vM.z;",
+  " vec3 base=vC; float id=vM.z; float dk=max(uDark,step(9.5,id)); id-=10.0*step(9.5,id);",
   " if(id>0.5&&id<1.5) base=uSA; else if(id>1.5&&id<2.5) base=uSB;",
   " if(uUseTex>0.5){ vec4 tx=texture2D(uTex,vU); if(tx.a<0.5) discard; base=tx.rgb; }",
   " base=pow(base,vec3(2.2));",
   " vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); if(dot(N,V)<0.0) N=-N;",
   " vec3 L=normalize(uSun); float ndl=max(dot(N,L),0.0);",
-  " float sh= ndl>0.0 ? shadowAt(vW+N*0.03) : 0.0;",
+  " float sh= ndl>0.0 ? shadowAt(vW+N*0.03) : 0.0; sh*=(1.0-dk);",
   " float spec=vM.x; float metal=vM.y; vec3 col;",
-  " if(id>3.5){ col=base*(0.92+0.12*N.y); }",
+  " if(id>3.5){ col=base*(0.92+0.12*N.y)*mix(1.0,0.3,dk); }",
   " else {",
-  "  vec3 hemi=mix(vec3(0.2,0.19,0.16),vec3(0.42,0.5,0.62),N.y*0.5+0.5);",
+  "  vec3 hemi=mix(vec3(0.2,0.19,0.16),vec3(0.42,0.5,0.62),N.y*0.5+0.5); hemi*=mix(1.0,0.16,dk);",
   "  vec3 sunC=vec3(2.6,2.45,2.2);",
   "  vec3 diff=base*(hemi+sunC*ndl*sh)*(1.0-metal*0.55);",
   "  vec3 R=reflect(-V,N); float fres=pow(1.0-max(dot(N,V),0.0),5.0);",
   "  vec3 F0=mix(vec3(0.04),base,metal); vec3 F=F0+(vec3(1.0)-F0)*fres;",
-  "  vec3 env=skyc(R);",
+  "  vec3 env=skyc(R)*mix(1.0,0.12,dk);",
   "  float shin=mix(8.0,140.0,spec); vec3 H=normalize(L+V);",
   "  float sp=pow(max(dot(N,H),0.0),shin)*(shin+8.0)/25.0;",
   "  col=diff+env*F*(0.25+0.75*spec)*(0.55+0.45*sh)+sunC*sp*F*ndl*sh*spec;",
   " }",
   " col+=base*vM.w*2.5;",
-  " float dist=length(uCam-vW); col=mix(col,vec3(0.78,0.85,0.93),1.0-exp(-dist*uFogD));",
+  " float dist=length(uCam-vW); col=mix(col,uFogC,1.0-exp(-dist*uFogD));",
   " col=pow(aces(col*0.7),vec3(1.0/2.2));",
   " float a=uAlpha; if(a<0.99){ float fr=pow(1.0-max(dot(N,V),0.0),3.0); a=clamp(a+fr*0.5,0.0,1.0); }",
   " gl_FragColor=vec4(col,a);",

@@ -30,6 +30,7 @@ const path = require("path");
   console.log(st.log.join("\n"));
   console.log("TRAINS", st.trains.join(" "));
   console.log("RESULT", st.result);
+  console.log("XINGS", JSON.stringify(st.xings));
   console.log("ERRORS", errs.slice(0, 20).join("\n"));
   await b.close();
 })();

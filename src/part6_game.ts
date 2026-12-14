@@ -1,7 +1,7 @@
 
 // ================= GAME / UI =================
-interface GameHandle { dispose(): void; debug: { start(type: string, dest: string, mode: string): void; fast(sec: number): void; state(): Record<string, unknown>; view(i: number): void; scale(k: number): void } }
-const VIEWS = ["運転台", "後方追従", "側面", "沿線", "俯瞰"];
+interface GameHandle { dispose(): void; debug: { start(type: string, dest: string, mode: string): void; fast(sec: number): void; state(): Record<string, unknown>; view(i: number): void; scale(k: number): void; freeCam(o: Record<string, number | boolean>): void; freeStep(sec: number): void } }
+const VIEWS = ["運転台", "後方追従", "側面", "沿線", "俯瞰", "フリー"];
 const NOTCH_L = ["EB", "B7", "B6", "B5", "B4", "B3", "B2", "B1", "N", "P1", "P2", "P3", "P4", "P5"];
 function hms(s: number): string { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60, x = s % 60; return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + ":" + String(x).padStart(2, "0"); }
 function hm(s: number): string { return hms(s).slice(0, 5) + "'" + hms(s).slice(6, 8); }
@@ -40,6 +40,13 @@ class Snd {
   horn(): void { this.tone([440, 440], 0.7, "square", 0.05); }
   chime(): void { this.tone([988, 784], 0.6, "sine", 0.12); }
   doorChime(): void { this.tone([1175, 880, 1175, 880], 0.32, "sine", 0.09); }
+  bellT = 0; bellOn = true;
+  bell(level: number, dt: number): void {
+    const c = this.ctx; if (!c || !this.on || !this.bellOn || level <= 0.01) { this.bellT = 0; return; }
+    this.bellT -= dt; if (this.bellT > 0) return; this.bellT = 0.42;
+    const t = c.currentTime + 0.005, v = Math.min(0.06, 0.06 * level);
+    for (const f of [740, 1480]) { const o = c.createOscillator(), g = c.createGain(); o.type = f > 1000 ? "sine" : "square"; o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(f > 1000 ? v * 0.5 : v, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.3); o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 0.33); }
+  }
 }
 
 function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
@@ -52,10 +59,14 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
   const hctx0 = hud.getContext("2d"); if (!hctx0) throw new Error("2d");
   const hctx: CanvasRenderingContext2D = hctx0;
   let R: Renderer;
-  try { R = new Renderer(cv); } catch (e) { el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center", String(e), root); return { dispose(): void { clearEl(root); }, debug: { start(): void { /**/ }, fast(): void { /**/ }, state(): Record<string, unknown> { return { error: String(e) }; }, view(): void { /**/ }, scale(): void { /**/ } } }; }
+  try { R = new Renderer(cv); } catch (e) { el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center", String(e), root); return { dispose(): void { clearEl(root); }, debug: { freeCam(): void { /**/ }, freeStep(): void { /**/ }, start(): void { /**/ }, fast(): void { /**/ }, state(): Record<string, unknown> { return { error: String(e) }; }, view(): void { /**/ }, scale(): void { /**/ } } }; }
   const snd = new Snd();
   // ---- state ----
-  let route: Route = buildRoute("main"); let world: World = { route, sigs: [], player: [] };
+  let route: Route = buildRoute("main"); setAlign(route); let world: World = { route, sigs: [], player: [] };
+  interface XS { c: number; units: XUnit[]; arm: number; warn: number; active: boolean; flashT: number; dirUp: boolean; dirDn: boolean; downCount: number }
+  let xst: XS[] = [];
+  const fcam = { x: 0, y: 2, z: 0, az: 0.9, el: 0.32, d: 70, follow: true, init: false };
+  const keysDown = new Set<string>();
   let trains: GT[] = []; let player: GT | null = null; let recs: Rec[] = [];
   let clock = 8 * 3600 + 30 * 60, phase = "menu", mode = "auto", autoCrew = true, timeScale = 1, viewI = 1, paused = false, showMap = true, speech = true, nextId = 1;
   let selType = "R", selDest = "main", selMode = "auto";
@@ -86,7 +97,9 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
 
   function setup(): void {
     const type = TYPES.find((t) => t.id === selType) ?? TYPES[0];
-    route = buildRoute(selDest);
+    route = buildRoute(selDest); setAlign(route);
+    xst = route.xings.map((c) => ({ c, units: xingUnits(route, c), arm: 0, warn: 0, active: false, flashT: 0, dirUp: false, dirDn: false, downCount: 0 }));
+    fcam.init = false; fcam.follow = true;
     const stops = selDest === "main" ? type.main : type.branch;
     const ppath = downPath(selDest, type.quad);
     const sigs: Sig[] = [];
@@ -344,8 +357,24 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
     const lastR = recs[recs.length - 1];
     if (lastR.arrived && !finished && (lastR.opened || clock - lastR.arr > 25)) { finished = true; setTimeout(showResult, test ? 0 : 4000); L("終点到着 運転終了"); }
   }
+  function xingStep(dt: number): void {
+    for (const x of xst) {
+      let act = false, up = false, dn = false;
+      for (const t of trains) {
+        if (t.state === "parked") continue;
+        if (Math.abs(zOn(t.path, x.c)) > 30) continue;
+        const ahead = (x.c - t.x) * t.dir, rearAhead = (x.c - (t.x - t.dir * 60)) * t.dir;
+        const near = (ahead > -2 && ahead < Math.max(200, t.v * 28)) || (ahead <= -2 && rearAhead > -6);
+        if (near) { act = true; if (t.dir > 0) dn = true; else up = true; }
+      }
+      if (act && !x.active) x.warn = 0;
+      x.active = act; x.dirUp = up; x.dirDn = dn;
+      if (act) { x.warn += dt; x.flashT += dt; if (x.warn > 4) { const was = x.arm; x.arm = Math.min(1, x.arm + dt / 6); if (was < 1 && x.arm >= 1) x.downCount++; } }
+      else { x.flashT = 0; x.arm = Math.max(0, x.arm - dt / 5); }
+    }
+  }
   function simStep(dt: number): void {
-    clock += dt;
+    clock += dt; xingStep(dt);
     updateSegs(); updateSignals();
     if (player && phase === "run") playerStep(dt);
     for (const t of trains) {
@@ -397,9 +426,15 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
   function camera(ox: number): RCam {
     const p = player; if (!p) return { eye: [0, 10, 30], at: [0, 0, 0], fov: 0.8 };
     const xc = p.x - p.dir * FRONT_OFF, zc = zOn(p.path, xc);
-    const tgt: V3 = [xc - ox, 2.0, zc];
-    if (phase === "menu") { menuAz += 0.0016; const d = 70; return { eye: [tgt[0] + d * Math.cos(0.35) * Math.sin(menuAz - 1.2), 2 + d * Math.sin(0.35), tgt[2] + d * Math.cos(0.35) * Math.cos(menuAz - 1.2)], at: tgt, fov: 0.8 }; }
+    const tgtL: V3 = [xc - ox, 2.0, zc], tgt = toW(tgtL, ox);
+    if (phase === "menu") { menuAz += 0.0016; const d = 70; return { eye: toW([tgtL[0] + d * Math.cos(0.35) * Math.sin(menuAz - 1.2), 2 + d * Math.sin(0.35), tgtL[2] + d * Math.cos(0.35) * Math.cos(menuAz - 1.2)], ox), at: tgt, fov: 0.8 }; }
     const v = VIEWS[viewI];
+    if (v === "フリー") {
+      const O = W(ox, 0);
+      if (fcam.follow || !fcam.init) { const tw = W(xc, zc); fcam.x = tw[0]; fcam.z = tw[1]; fcam.y = 2; fcam.init = true; }
+      const ce = Math.cos(fcam.el), tx = fcam.x - O[0], tz = fcam.z - O[1];
+      return { eye: [tx + fcam.d * ce * Math.sin(fcam.az), Math.max(0.3, fcam.y + fcam.d * Math.sin(fcam.el)), tz + fcam.d * ce * Math.cos(fcam.az)], at: [tx, fcam.y, tz], fov: 0.85 };
+    }
     if (v === "運転台") {
       const M = carPose({ x: p.x, dir: p.dir, path: p.path, doorT: 0, doorSide: 0, band: "", band2: "", atlas: null, dist: 0, hideLead: true }, 0, ox);
       const tp = (q: V3): V3 => [M[0] * q[0] + M[4] * q[1] + M[8] * q[2] + M[12], M[1] * q[0] + M[5] * q[1] + M[9] * q[2] + M[13], M[2] * q[0] + M[6] * q[1] + M[10] * q[2] + M[14]];
@@ -409,15 +444,34 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
     if (v === "沿線") {
       if (cam.tsX === 0 || (p.x - cam.tsX) * p.dir > 90) cam.tsX = p.x + p.dir * (p.v < 3 ? 140 : 320);
       const zt = zOn(p.path, cam.tsX); const bd = bandAt(world, cam.tsX);
-      return { eye: [cam.tsX - ox, 1.6, Math.min(zt - 7, bd[0] - 4)], at: [p.x - ox - p.dir * 25, 2.2, zOn(p.path, p.x - 25)], fov: 0.7 };
+      return { eye: toW(tunClamp([cam.tsX - ox, 1.6, Math.min(zt - 7, bd[0] - 4)], ox, zt), ox), at: toW([p.x - ox - p.dir * 25, 2.2, zOn(p.path, p.x - 25)], ox), fov: 0.7 };
     }
     let az = cam.az, elv = cam.el, d = cam.d;
     if (v === "側面") { az = cam.az + Math.PI / 2 - 0.35 + Math.PI; elv = cam.el - 0.08; d = cam.d * 1.05; }
     if (v === "俯瞰") { elv = Math.min(1.45, cam.el + 0.75); d = cam.d * 2.6; }
     const ce = Math.cos(elv);
-    const eye: V3 = [tgt[0] + d * ce * Math.sin(az), Math.max(0.5, tgt[1] + d * Math.sin(elv)), tgt[2] + d * ce * Math.cos(az)];
-    return { eye, at: tgt, fov: 0.8 };
+    const eye: V3 = [tgtL[0] + d * ce * Math.sin(az), Math.max(0.5, tgtL[1] + d * Math.sin(elv)), tgtL[2] + d * ce * Math.cos(az)];
+    return { eye: toW(tunClamp(eye, ox, zc), ox), at: tgt, fov: 0.8 };
   }
+  function tunClamp(e: V3, ox: number, zc: number): V3 {
+    const tn = tunAt(e[0] + ox); if (!tn) return e;
+    const hw = tn[2] - 1.0; return [e[0], Math.min(e[1], 5.6), Math.max(-hw, Math.min(hw, e[2])) + 0 * zc];
+  }
+  function freeMove(dt: number): void {
+    if (VIEWS[viewI] !== "フリー" || keysDown.size === 0) return;
+    const sp = Math.max(12, fcam.d * 0.9) * (keysDown.has("shift") ? 4 : 1) * dt;
+    const fx = -Math.sin(fcam.az), fz = -Math.cos(fcam.az), rx = Math.cos(fcam.az), rz = -Math.sin(fcam.az);
+    let mx = 0, mz = 0, my = 0;
+    if (keysDown.has("w")) { mx += fx; mz += fz; } if (keysDown.has("s")) { mx -= fx; mz -= fz; }
+    if (keysDown.has("d")) { mx += rx; mz += rz; } if (keysDown.has("a")) { mx -= rx; mz -= rz; }
+    if (keysDown.has("e")) my += 1; if (keysDown.has("q")) my -= 1;
+    if (mx || mz || my) { fcam.follow = false; fcam.x += mx * sp; fcam.z += mz * sp; fcam.y = Math.max(-0.5, Math.min(400, fcam.y + my * sp * 0.6)); }
+  }
+  function freePan(dx: number, dy: number): void {
+    const k = fcam.d * 0.0018; const fx = -Math.sin(fcam.az), fz = -Math.cos(fcam.az), rx = Math.cos(fcam.az), rz = -Math.sin(fcam.az);
+    fcam.follow = false; fcam.x += -dx * k * rx + dy * k * fx; fcam.z += -dx * k * rz + dy * k * fz;
+  }
+
 
   // ---- HUD ----
   function rr(x: number, y: number, w: number, h: number, r: number, fill: string): void { hctx.fillStyle = fill; hctx.beginPath(); hctx.moveTo(x + r, y); hctx.arcTo(x + w, y, x + w, y + h, r); hctx.arcTo(x + w, y + h, x, y + h, r); hctx.arcTo(x, y + h, x, y, r); hctx.arcTo(x, y, x + w, y, r); hctx.closePath(); hctx.fill(); }
@@ -435,6 +489,14 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
     const bpt = (x: number): number[] => { const k = Math.max(0, Math.min(1, (x - 9500) / 5500)); return [bx0 + (bx1 - bx0) * k, by0 + (by1 - by0) * Math.min(1, k * 2.2)]; };
     hctx.strokeStyle = "#cfd8dc"; hctx.lineWidth = 1.4; hctx.beginPath(); for (let x = 9500; x <= 15000; x += 100) { const q = bpt(x); if (x === 9500) hctx.moveTo(q[0], q[1]); else hctx.lineTo(q[0], q[1]); } hctx.stroke();
     { const q = bpt(12500); hctx.beginPath(); hctx.ellipse(q[0], q[1], 9, 3, 0, 0, Math.PI * 2); hctx.stroke(); }
+    hctx.lineWidth = 5; hctx.strokeStyle = "rgba(90,70,50,0.95)";
+    for (const tn of TUN_M) { hctx.beginPath(); hctx.moveTo(mapX(tn[0], mx, w), yM); hctx.lineTo(mapX(tn[1], mx, w), yM); hctx.stroke(); }
+    for (const tn of TUN_B) { const a = bpt(tn[0]), b = bpt(tn[1]); hctx.beginPath(); hctx.moveTo(a[0], a[1]); hctx.lineTo(b[0], b[1]); hctx.stroke(); }
+    hctx.lineWidth = 1.4;
+    const xmark = (q: number[], c: number): void => { const xs2 = xst.find((s) => s.c === c); hctx.strokeStyle = xs2 && xs2.active ? "#ff5252" : "#ffd54f"; hctx.lineWidth = 1.6; hctx.beginPath(); hctx.moveTo(q[0] - 3, q[1] - 3); hctx.lineTo(q[0] + 3, q[1] + 3); hctx.moveTo(q[0] + 3, q[1] - 3); hctx.lineTo(q[0] - 3, q[1] + 3); hctx.stroke(); };
+    for (const c of XING_C.concat(XING_M)) xmark([mapX(c, mx, w), yM], c);
+    for (const c of XING_B) xmark(bpt(c), c);
+    hctx.lineWidth = 1.4;
     const myStops = player ? player.stops : [];
     const stDot = (q: number[], st: number, below: boolean): void => {
       const stop = myStops.includes(st); hctx.fillStyle = stop ? "#ffffff" : "#62727b"; hctx.beginPath(); hctx.arc(q[0], q[1], stop ? 3.6 : 2.6, 0, Math.PI * 2); hctx.fill();
@@ -452,7 +514,7 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
       hctx.beginPath(); hctx.moveTo(q[0] + t.dir * s, q[1]); hctx.lineTo(q[0] - t.dir * s * 0.7, q[1] - s * 0.7); hctx.lineTo(q[0] - t.dir * s * 0.7, q[1] + s * 0.7); hctx.closePath(); hctx.fill();
       if (t.player) { hctx.strokeStyle = "#000"; hctx.lineWidth = 1; hctx.stroke(); txt("自列車", q[0], q[1] - 14, 10, "#ffeb3b", "center"); }
     }
-    txt("▶ 自列車　▲ 他列車（色＝種別）", x0 + 10, y0 + h - 10, 9.5, "#90a4ae", "left", false);
+    txt("▶ 自列車　▲ 他列車　✕ 踏切　━ トンネル", x0 + 10, y0 + h - 10, 9.5, "#90a4ae", "left", false);
   }
   function drawGauge(cx: number, cy: number, r: number, v: number, lim: number): void {
     hctx.fillStyle = "rgba(8,10,14,0.85)"; hctx.beginPath(); hctx.arc(cx, cy, r + 8, 0, Math.PI * 2); hctx.fill();
@@ -523,10 +585,10 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
       txt(["停止", "注意", "進行"][s.aspect], sx0 + 76, sy0 + 42, 15, cols[s.aspect], "center");
       txt(Math.round(s.x - p.x) + "m", sx0 + 76, sy0 + 64, 12, "#fff", "center");
     }
-    rr(sx0 + 10, sy0 + 94, 92, 18, 4, "#fff"); txt("制限 " + Math.round(lim), sx0 + 56, sy0 + 103, 12, "#c62828", "center");
+    rr(sx0 + 10, sy0 + 94, 92, 18, 4, "#fff"); txt((curveR(route, p.x) > 0 ? "曲線 制限 " : "制限 ") + Math.round(lim), sx0 + 56, sy0 + 103, 12, "#c62828", "center");
     // next limit
     let nl = -1, nd = 0; for (let dd = 10; dd < 1200; dd += 10) { const l = limAt(p, p.x + dd) * 3.6; if (l < lim - 1) { nl = l; nd = dd; break; } }
-    if (nl > 0) txt("→ " + Math.round(nl) + " (" + nd + "m先)", sx0 + 56, sy0 + 126, 10.5, "#ffcc80", "center");
+    if (nl > 0) txt("→ " + (curveR(route, p.x + nd) > 0 ? "曲線" : "") + Math.round(nl) + " (" + nd + "m先)", sx0 + 56, sy0 + 126, 10.5, "#ffcc80", "center");
     // lamps
     const lx = sx0 + 124, ly = sy0 + 4;
     const lamp = (label: string, on: boolean, col: string, y: number): void => { rr(lx, y, 64, 20, 4, on ? col : "rgba(8,10,14,0.82)"); txt(label, lx + 32, y + 10, 11, on ? "#111" : "#78909c", "center"); };
@@ -566,7 +628,7 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
   const resultBox = el("div", "background:rgba(12,16,22,0.95);border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:16px 18px;max-width:560px;width:100%;max-height:100%;overflow:auto;box-sizing:border-box", undefined, resultWrap);
   const helpWrap = el("div", "position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:12px;background:rgba(5,8,12,0.55)", undefined, root);
   const help = el("div", "background:rgba(12,16,22,0.96);border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:16px 18px;max-width:560px;width:100%;max-height:100%;overflow:auto;box-sizing:border-box;font-size:13px;line-height:1.7;white-space:pre-line", undefined, helpWrap);
-  help.textContent = "【操作方法】\n↑ / W：力行側へ（P1〜P5）　↓ / S：ブレーキ側へ（B1〜B7）\nSpace：ノッチオフ（N）　E：非常ブレーキ\nA：左ドア開　D：右ドア開　F：ドア閉\n1〜8：車内放送（発車案内・次は・まもなく・ドア閉・乗換・交換待ち・終点・遅延）\nH：警笛　C：視点切替　M：自動/手動　T：時間倍率　P：一時停止\nドラッグ：視点回転（運転台では見回し）　ホイール/ピンチ：ズーム\n\n【ルール】\n・信号：緑=進行、黄=注意（45km/h以下）、赤=停止。赤信号冒進や速度超過はATSが作動し減点。\n・停車駅では停止位置目標（±0.3m以内で満点）に止め、ホーム側のドアを開けます。\n・単線区間では交換駅で対向列車の到着を待ち、出発信号が進行になってから発車します。\n・採点：停止位置精度・定時性・乗り心地（急なノッチ操作や停止時の衝動で減点）＋放送ボーナス。\n・路線・駅名はすべて架空です。";
+  help.textContent = "【操作方法】\n↑ / W：力行側へ（P1〜P5）　↓ / S：ブレーキ側へ（B1〜B7）\nSpace：ノッチオフ（N）　E：非常ブレーキ\nA：左ドア開　D：右ドア開　F：ドア閉\n1〜8：車内放送（発車案内・次は・まもなく・ドア閉・乗換・交換待ち・終点・遅延）\nH：警笛　C：視点切替　M：自動/手動　T：時間倍率　P：一時停止\nドラッグ：視点回転（運転台では見回し）　ホイール/ピンチ：ズーム\n【フリー視点】（C で「フリー」に切替）\n左ドラッグ：回転　右ドラッグ / Shift+ドラッグ / 2本指ドラッグ：平行移動　ホイール / ピンチ：ズーム\nW A S D：前後左右へ移動　Q / E：下降 / 上昇　Shift押しながら：高速　G：列車追従 ON/OFF　R：リセット\n※フリー視点中は W/S/A/D/E が移動に割り当てられます。運転は ↑ / ↓ / Space と画面ボタンで行えます。\n\n【ルール】\n・信号：緑=進行、黄=注意（45km/h以下）、赤=停止。赤信号冒進や速度超過はATSが作動し減点。\n・停車駅では停止位置目標（±0.3m以内で満点）に止め、ホーム側のドアを開けます。\n・単線区間では交換駅で対向列車の到着を待ち、出発信号が進行になってから発車します。\n・採点：停止位置精度・定時性・乗り心地（急なノッチ操作や停止時の衝動で減点）＋放送ボーナス。\n・路線・駅名はすべて架空です。";
   btn("閉じる", () => { helpWrap.style.display = "none"; paused = false; }, help, "#1e88e5");
   function buildMenu(): void {
     clearEl(menu);
@@ -591,6 +653,12 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
   // ---- input ----
   const onKey = (e: KeyboardEvent): void => {
     if (phase !== "run") return; const k = e.key.toLowerCase(); let used = true;
+    if (VIEWS[viewI] === "フリー" && ["w", "a", "s", "d", "q", "e", "shift", "g", "r"].includes(k)) {
+      if (k === "g") { fcam.follow = !fcam.follow; toast(fcam.follow ? "フリー視点：列車追従 ON" : "フリー視点：追従 OFF", "#b3e5fc"); }
+      else if (k === "r") { fcam.follow = true; fcam.az = 0.9; fcam.el = 0.32; fcam.d = 70; }
+      else keysDown.add(k);
+      e.preventDefault(); return;
+    }
     if (k === "arrowup" || k === "w") setNotch(notch + 1); else if (k === "arrowdown" || k === "s") setNotch(notch - 1); else if (k === " ") setNotch(0); else if (k === "e") setNotch(-8);
     else if (k === "a") doorOpen(-1); else if (k === "d") doorOpen(1); else if (k === "f") doorClose(); else if (k === "h") snd.horn();
     else if (k === "c") { viewI = (viewI + 1) % VIEWS.length; cam.tsX = 0; viewBtn.textContent = "視点: " + VIEWS[viewI]; } else if (k === "m") toggleMode();
@@ -599,36 +667,51 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
     if (used) { e.preventDefault(); snd.init(); }
   };
   root.addEventListener("keydown", onKey);
-  const ptrs = new Map<number, { x: number; y: number }>();
-  const onDown = (e: PointerEvent): void => { ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { root.setPointerCapture(e.pointerId); } catch (_x) { /* */ } root.focus(); annMenu.style.display = "none"; };
+  const onKeyUp = (e: KeyboardEvent): void => { keysDown.delete(e.key.toLowerCase()); };
+  const onBlur = (): void => { keysDown.clear(); };
+  root.addEventListener("keyup", onKeyUp); root.addEventListener("blur", onBlur);
+  const ptrs = new Map<number, { x: number; y: number; pan: boolean }>();
+  const onDown = (e: PointerEvent): void => { ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey }); try { cv.setPointerCapture(e.pointerId); } catch (_x) { /* */ } root.focus(); annMenu.style.display = "none"; };
   const onMove = (e: PointerEvent): void => {
     const q = ptrs.get(e.pointerId); if (!q) return;
+    if (VIEWS[viewI] === "フリー") {
+      const dx = e.clientX - q.x, dy = e.clientY - q.y;
+      if (ptrs.size === 1) { if (q.pan || e.shiftKey) freePan(dx, dy); else { fcam.az -= dx * 0.006; fcam.el = Math.max(-0.15, Math.min(1.5, fcam.el + dy * 0.004)); } q.x = e.clientX; q.y = e.clientY; }
+      else { const ps = Array.from(ptrs.values()).slice(0, 2); const d0 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y); const m0x = (ps[0].x + ps[1].x) / 2, m0y = (ps[0].y + ps[1].y) / 2; q.x = e.clientX; q.y = e.clientY; const d1 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y); const m1x = (ps[0].x + ps[1].x) / 2, m1y = (ps[0].y + ps[1].y) / 2; if (d0 > 1 && d1 > 1) fcam.d = Math.max(3, Math.min(1500, fcam.d * d0 / d1)); freePan(m1x - m0x, m1y - m0y); }
+      return;
+    }
     if (ptrs.size === 1) { const dx = e.clientX - q.x, dy = e.clientY - q.y; if (VIEWS[viewI] === "運転台") { cam.yaw = Math.max(-1.2, Math.min(1.2, cam.yaw - dx * 0.004)); cam.pitch = Math.max(-0.005, Math.min(0.005, cam.pitch + dy * 0.00002)); } else { cam.az -= dx * 0.006; cam.el = Math.max(-0.05, Math.min(1.4, cam.el + dy * 0.004)); } q.x = e.clientX; q.y = e.clientY; }
     else { const ps = Array.from(ptrs.values()).slice(0, 2); const d0 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y); q.x = e.clientX; q.y = e.clientY; const d1 = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y); if (d0 > 1 && d1 > 1) cam.d = Math.max(8, Math.min(250, cam.d * d0 / d1)); }
   };
   const onUp = (e: PointerEvent): void => { ptrs.delete(e.pointerId); };
-  const onWheel = (e: WheelEvent): void => { e.preventDefault(); cam.d = Math.max(8, Math.min(250, cam.d * Math.exp(e.deltaY * 0.001))); };
+  const onWheel = (e: WheelEvent): void => { e.preventDefault(); if (VIEWS[viewI] === "フリー") { fcam.d = Math.max(3, Math.min(1500, fcam.d * Math.exp(e.deltaY * 0.0012))); return; } cam.d = Math.max(8, Math.min(250, cam.d * Math.exp(e.deltaY * 0.001))); };
   cv.addEventListener("pointerdown", onDown); cv.addEventListener("pointermove", onMove); cv.addEventListener("pointerup", onUp); cv.addEventListener("pointercancel", onUp); cv.addEventListener("wheel", onWheel, { passive: false });
+  const onCtx = (e: Event): void => { e.preventDefault(); }; cv.addEventListener("contextmenu", onCtx);
 
   // ---- loop ----
-  let alive = true, raf = 0, last = performance.now(), acc = 0;
+  let alive = true, raf = 0, last = performance.now(), acc = 0, frameDt = 0.016;
   const resize = (): void => { const dpr = Math.min(window.devicePixelRatio || 1, 1.5); const w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr)); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } };
   const ro = new ResizeObserver(resize); ro.observe(cv); resize();
   function renderFrame(): void {
     const p = player; if (!p) return;
     const ox = Math.floor(p.x / 512) * 512;
-    const c = camera(ox);
-    R.ensureChunks(c.eye[0] + ox + (VIEWS[viewI] === "運転台" ? 300 : 0), 1);
+    const c = camera(ox), vw = VIEWS[viewI], O = W(ox, 0);
+    const cs = vw === "運転台" ? p.x + 300 * p.dir : vw === "フリー" ? projS(fcam.x, fcam.z)[0] : projS(c.eye[0] + O[0], c.eye[2] + O[1])[0];
+    R.ensureChunks(cs, vw === "フリー" ? 2 : 1);
     for (const t of trains) t.hideLead = t.player && phase === "run" && VIEWS[viewI] === "運転台";
     const lamps: RLamp[] = [];
     for (const s of world.sigs) { if (s.x < p.x - 300 || s.x > p.x + 1600) continue; lamps.push({ x: s.x, z: s.z, k: s.aspect === 0 ? 0 : s.aspect === 1 ? 1 : 2, col: s.aspect === 0 ? "#ff2a1a" : s.aspect === 1 ? "#ffc21a" : "#2aff6a" }); }
     const xc = p.x - p.dir * FRONT_OFF;
-    R.render(c, ox, trains, lamps, [xc - ox, 0, zOn(p.path, xc)]);
+    const rx: RXing[] = xst.filter((x) => Math.abs(x.c - cs) < 1600).map((x) => ({ units: x.units, arm: x.arm, flash: x.active ? (Math.floor(x.flashT * 2.6) % 2) : -1, dirUp: x.active && x.dirUp, dirDn: x.active && x.dirDn }));
+    const foc = vw === "フリー" ? [c.at[0], 0, c.at[2]] as V3 : toW([xc - ox, 0, zOn(p.path, xc)], ox);
+    R.render(c, ox, trains, lamps, foc, rx);
+    let bl = 0; if (phase === "run" && !paused) { const ew = [c.eye[0] + O[0], c.eye[2] + O[1]]; for (const x of xst) if (x.active) { const xw = W(x.c, 0); const d = Math.hypot(xw[0] - ew[0], xw[1] - ew[1]); bl = Math.max(bl, 1 - d / 450); } }
+    snd.bell(bl, frameDt);
     drawHUD();
   }
   function tick(now: number): void {
     if (!alive) return;
-    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now; frameDt = dt; freeMove(dt);
     if (!paused && (phase === "run" || phase === "result")) { acc += dt * timeScale; let n = 0; while (acc >= 0.05 && n < 40) { simStep(0.05); acc -= 0.05; n++; } if (n >= 40) acc = 0; }
     if (player) snd.update(phase === "run" && !paused ? player.v : 0, player.aAct);
     renderFrame();
@@ -637,11 +720,13 @@ function startGame(root: HTMLElement, opt?: { test?: boolean }): GameHandle {
   setupPreview(); buildMenu(); R.ensureChunks(0, 99);
   raf = requestAnimationFrame(tick);
   return {
-    dispose(): void { alive = false; cancelAnimationFrame(raf); ro.disconnect(); root.removeEventListener("keydown", onKey); if (voiceOK) window.speechSynthesis.cancel(); if (snd.ctx) void snd.ctx.close(); R.dispose(); clearEl(root); },
+    dispose(): void { alive = false; cancelAnimationFrame(raf); ro.disconnect(); root.removeEventListener("keydown", onKey); root.removeEventListener("keyup", onKeyUp); root.removeEventListener("blur", onBlur); if (voiceOK) window.speechSynthesis.cancel(); if (snd.ctx) void snd.ctx.close(); R.dispose(); clearEl(root); },
     debug: {
       start(type: string, dest: string, m: string): void { selType = type; selDest = dest; selMode = m; begin(); },
       fast(sec: number): void { const n = Math.round(sec / 0.05); for (let i = 0; i < n; i++) { simStep(0.05); if (phase !== "run") break; } },
-      state(): Record<string, unknown> { return { phase, x: player ? player.x : 0, v: player ? player.v * 3.6 : 0, clock: hms(clock), si: player ? player.si : 0, crossings, log: log.slice(), trains: trains.map((t) => t.ai + "#" + t.id + "@" + Math.round(t.x) + ":" + t.state), segs: route.segs.map((s) => s.res), result: resultBox.textContent }; },
+      state(): Record<string, unknown> { return { phase, x: player ? player.x : 0, v: player ? player.v * 3.6 : 0, clock: hms(clock), si: player ? player.si : 0, crossings, log: log.slice(), trains: trains.map((t) => t.ai + "#" + t.id + "@" + Math.round(t.x) + ":" + t.state), segs: route.segs.map((s) => s.res), result: resultBox.textContent, xings: xst.map((x) => ({ c: x.c, arm: Math.round(x.arm * 100) / 100, active: x.active, down: x.downCount })), free: { ...fcam }, keys: Array.from(keysDown) }; },
+      freeCam(o: { x?: number; y?: number; z?: number; az?: number; el?: number; d?: number; follow?: boolean; s?: number; n?: number }): void { if (o.s !== undefined) { const q = W(o.s, o.n ?? 0); fcam.x = q[0]; fcam.z = q[1]; fcam.follow = false; fcam.init = true; } Object.assign(fcam, o); },
+      freeStep(sec: number): void { freeMove(sec); },
       view(i: number): void { viewI = i; cam.tsX = 0; viewBtn.textContent = "視点: " + VIEWS[viewI]; },
       scale(k: number): void { timeScale = k; },
     },
